@@ -51,8 +51,9 @@ def compare_views(namespace, model_params, pipeline):
     output_dir = os.path.abspath(namespace.output)
     baseline_dir = os.path.join(output_dir, "baseline")
     opacity_sh_dir = os.path.join(output_dir, "opacity_sh")
+    ground_truth_dir = os.path.join(output_dir, "ground_truth")
     comparison_dir = os.path.join(output_dir, "comparison")
-    for directory in (baseline_dir, opacity_sh_dir, comparison_dir):
+    for directory in (baseline_dir, opacity_sh_dir, ground_truth_dir, comparison_dir):
         os.makedirs(directory, exist_ok=True)
 
     bg_color = [1, 1, 1] if baseline_dataset.white_background else [0, 0, 0]
@@ -71,12 +72,14 @@ def compare_views(namespace, model_params, pipeline):
             )
             baseline_image = baseline_pkg["render"]
             sh_image = sh_pkg["render"]
+            ground_truth = baseline_view.original_image[0:3, :, :].cuda()
             difference = torch.abs(baseline_image - sh_image)
             stem = f"{idx:05d}_{baseline_view.image_name}"
             torchvision.utils.save_image(baseline_image, os.path.join(baseline_dir, stem + ".png"))
             torchvision.utils.save_image(sh_image, os.path.join(opacity_sh_dir, stem + ".png"))
+            torchvision.utils.save_image(ground_truth, os.path.join(ground_truth_dir, stem + ".png"))
             torchvision.utils.save_image(
-                torch.cat((baseline_image, sh_image, difference), dim=2),
+                torch.cat((ground_truth, baseline_image, sh_image, difference), dim=2),
                 os.path.join(comparison_dir, stem + ".png"),
             )
 
@@ -96,6 +99,11 @@ def compare_views(namespace, model_params, pipeline):
                 "sh_rasterized": sh_counts["rasterized"],
                 "cross_model_candidate_difference": baseline_counts["render_candidates"] - sh_counts["render_candidates"],
                 "cross_model_candidate_difference_ratio": 1.0 - sh_counts["render_candidates"] / max(1, baseline_counts["render_candidates"]),
+                "baseline_psnr_gt": psnr(baseline_image, ground_truth).mean().item(),
+                "sh_psnr_gt": psnr(sh_image, ground_truth).mean().item(),
+                "sh_minus_baseline_psnr_gt": (
+                    psnr(sh_image, ground_truth).mean() - psnr(baseline_image, ground_truth).mean()
+                ).item(),
                 "baseline_vs_sh_psnr": psnr(baseline_image, sh_image).mean().item(),
                 "baseline_vs_sh_ssim": ssim(baseline_image, sh_image).item(),
             })
@@ -107,13 +115,33 @@ def compare_views(namespace, model_params, pipeline):
         writer.writerows(rows)
 
     numeric_fields = fields[1:]
+    mean = {key: sum(row[key] for row in rows) / len(rows) for key in numeric_fields}
     summary = {
         "baseline_model": os.path.abspath(namespace.baseline_model),
         "opacity_sh_model": os.path.abspath(namespace.opacity_sh_model),
         "split": namespace.split,
         "opacity_cull_threshold": pipeline.opacity_cull_threshold,
         "view_count": len(rows),
-        "mean": {key: sum(row[key] for row in rows) / len(rows) for key in numeric_fields},
+        "gaussian_count_stages": {
+            "baseline": {
+                "model_total": int(rows[0]["baseline_total"]),
+                "mean_after_frustum_culling": mean["baseline_frustum_visible"],
+                "mean_render_candidates": mean["baseline_candidates"],
+            },
+            "opacity_sh": {
+                "model_total": int(rows[0]["sh_total"]),
+                "mean_after_frustum_culling": mean["sh_frustum_visible"],
+                "mean_culled_by_opacity_sh": mean["sh_opacity_culled"],
+                "mean_after_opacity_sh_culling": mean["sh_candidates"],
+                "mean_opacity_sh_cull_ratio": mean["sh_opacity_cull_ratio"],
+            },
+        },
+        "psnr_gt": {
+            "baseline_mean": mean["baseline_psnr_gt"],
+            "opacity_sh_mean": mean["sh_psnr_gt"],
+            "opacity_sh_minus_baseline": mean["sh_minus_baseline_psnr_gt"],
+        },
+        "mean": mean,
     }
     with open(os.path.join(output_dir, "summary.json"), "w", encoding="utf-8") as summary_file:
         json.dump(summary, summary_file, indent=2)

@@ -68,6 +68,8 @@ D:\AIProject\envs\gaussian_splatting\python.exe compare_opacity_models.py `
   --split test --opacity_cull_threshold 0.001
 ```
 
-The output contains baseline renders, opacity-SH renders, `baseline | opacity SH | absolute difference` images, `per_view.csv`, and `summary.json`. PSNR and SSIM in this report compare the two model renders, not either model against ground truth.
+The output contains ground-truth images, baseline renders, opacity-SH renders, `ground truth | baseline | opacity SH | absolute model difference` images, `per_view.csv`, and `summary.json`. `baseline_psnr_gt` and `sh_psnr_gt` measure each render against the same ground-truth image. The report also retains model-to-model PSNR and SSIM as secondary diagnostics.
+
+`summary.json` includes a compact `gaussian_count_stages` section. It reports each model's stored Gaussian count, the mean count remaining after frustum culling, and, for opacity SH, both the mean count removed by the directional threshold and the mean final render-candidate count. `psnr_gt` reports the two mean ground-truth PSNR values and their difference.
 
 Use `sh_opacity_culled` and `sh_opacity_cull_ratio` to measure the opacity-SH model's additional directional culling. `cross_model_candidate_difference` also reflects any difference in total learned Gaussian count between the independently trained models, so it should not be attributed solely to opacity culling.
