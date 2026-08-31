@@ -67,6 +67,7 @@ class PipelineParams(ParamGroup):
     def __init__(self, parser):
         self.convert_SHs_python = False
         self.compute_cov3D_python = False
+        self.opacity_cull_threshold = 0.001
         self.debug = False
         self.antialiasing = False
         super().__init__(parser, "Pipeline Parameters")
