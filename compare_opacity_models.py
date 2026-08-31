@@ -27,6 +27,8 @@ from utils.loss_utils import ssim
 def load_scene(model_params, namespace, model_path):
     dataset = model_params.extract(namespace)
     dataset.model_path = os.path.abspath(model_path)
+    if dataset.depths is None:
+        dataset.depths = ""
     gaussians = GaussianModel(dataset.sh_degree)
     scene = Scene(dataset, gaussians, load_iteration=namespace.iteration, shuffle=False)
     return dataset, gaussians, scene
