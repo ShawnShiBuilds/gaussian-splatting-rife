@@ -26,18 +26,22 @@ function Invoke-LoggedStep {
         return
     }
 
-    $LogPath = Join-Path $LogRoot "$Name.log"
+    $StdoutPath = Join-Path $LogRoot "$Name.stdout.log"
+    $StderrPath = Join-Path $LogRoot "$Name.stderr.log"
     Write-Host "[run] $Name"
-    Write-Host "      log: $LogPath"
-    Push-Location $WorkingDirectory
-    try {
-        & $Python @Arguments *>&1 | Tee-Object -FilePath $LogPath
-        if ($LASTEXITCODE -ne 0) {
-            throw "$Name failed with exit code $LASTEXITCODE"
-        }
-    }
-    finally {
-        Pop-Location
+    Write-Host "      stdout: $StdoutPath"
+    Write-Host "      stderr: $StderrPath"
+    $Process = Start-Process `
+        -FilePath $Python `
+        -ArgumentList $Arguments `
+        -WorkingDirectory $WorkingDirectory `
+        -WindowStyle Hidden `
+        -RedirectStandardOutput $StdoutPath `
+        -RedirectStandardError $StderrPath `
+        -Wait `
+        -PassThru
+    if ($Process.ExitCode -ne 0) {
+        throw "$Name failed with exit code $($Process.ExitCode); see $StderrPath"
     }
 
     if (-not (Test-Path -LiteralPath $CompletionPath)) {
