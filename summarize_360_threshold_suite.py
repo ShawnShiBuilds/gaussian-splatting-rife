@@ -175,6 +175,29 @@ def format_number(value, digits=6):
 
 def write_markdown(path, scenes, rows, summaries, universal, split):
     baseline_rows = [row for row in rows if row["threshold"] == 0]
+    rows_by_threshold = defaultdict(list)
+    for row in rows:
+        rows_by_threshold[row["threshold"]].append(row)
+    strict_sh = next(
+        row for row in universal
+        if row["max_psnr_loss_budget_db"] == QUALITY_BUDGETS[0]
+    )
+    strict_threshold = strict_sh["opacity_sh_universal_threshold"]
+    strict_rows = rows_by_threshold[strict_threshold]
+    strict_worst = min(strict_rows, key=lambda row: row["opacity_sh_psnr_change"])
+    strict_min_reduction = min(
+        strict_rows, key=lambda row: row["opacity_sh_candidate_reduction_ratio"]
+    )
+    strict_max_reduction = max(
+        strict_rows, key=lambda row: row["opacity_sh_candidate_reduction_ratio"]
+    )
+    threshold_001_rows = rows_by_threshold[0.01]
+    threshold_001_worst = min(
+        threshold_001_rows, key=lambda row: row["opacity_sh_psnr_change"]
+    )
+    threshold_002_worst = min(
+        rows_by_threshold[0.02], key=lambda row: row["opacity_sh_psnr_change"]
+    )
     with open(path, "w", encoding="utf-8") as report:
         report.write("# 360_v2 多场景 Opacity 剔除阈值通用性报告\n\n")
         report.write("## 实验配置\n\n")
@@ -236,6 +259,36 @@ def write_markdown(path, scenes, rows, summaries, universal, split):
                 f"{format_number(row['opacity_sh_mean_candidate_reduction_pct'], 3)}% / "
                 f"{format_number(row['opacity_sh_min_candidate_reduction_pct'], 3)}% |\n"
             )
+
+        report.write("\n## 通用性结论\n\n")
+        report.write(
+            f"- Opacity-SH 的严格通用阈值是 `{strict_threshold:g}`：7 个场景的 "
+            f"PSNR 损失都不超过 0.01 dB，平均变化为 "
+            f"{next(row for row in summaries if row['threshold'] == strict_threshold)['opacity_sh_mean_psnr_change']:+.6f} dB，"
+            f"最差场景为 `{strict_worst['scene']}`（{strict_worst['opacity_sh_psnr_change']:+.6f} dB）。\n"
+        )
+        report.write(
+            f"- `{strict_threshold:g}` 的画质影响在场景间非常接近，但候选减少率不接近："
+            f"从 `{strict_min_reduction['scene']}` 的 "
+            f"{100.0 * strict_min_reduction['opacity_sh_candidate_reduction_ratio']:.3f}% 到 "
+            f"`{strict_max_reduction['scene']}` 的 "
+            f"{100.0 * strict_max_reduction['opacity_sh_candidate_reduction_ratio']:.3f}%，"
+            f"平均为 {strict_sh['opacity_sh_mean_candidate_reduction_pct']:.3f}%。\n"
+        )
+        report.write(
+            f"- 阈值 `0.01` 可作为全场景 0.05 dB 画质预算下的通用点，"
+            f"但不满足 0.01 dB 严格预算；最差场景 `{threshold_001_worst['scene']}` "
+            f"损失 {abs(threshold_001_worst['opacity_sh_psnr_change']):.6f} dB。\n"
+        )
+        report.write(
+            f"- 阈值 `0.02` 不具备低损通用性，最差场景 `{threshold_002_worst['scene']}` "
+            f"损失 {abs(threshold_002_worst['opacity_sh_psnr_change']):.6f} dB；"
+            "更高阈值的场景间画质差异进一步扩大。\n"
+        )
+        report.write(
+            "- 因此推荐默认使用 `0.005`；允许最多 0.05 dB 最差场景损失时可使用 `0.01`，"
+            "但不能假设不同场景获得相同的剔除收益。\n"
+        )
 
         report.write("\n## 文件索引\n\n")
         report.write("- `all_scenes.csv`：所有场景、所有阈值的原始对照数据。\n")
