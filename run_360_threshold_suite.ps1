@@ -84,21 +84,21 @@ foreach ($Scene in $Scenes) {
     Invoke-LoggedStep `
         -Name "$Scene-baseline-sweep" `
         -WorkingDirectory $OpacityShRoot `
-        -Arguments @(
+        -Arguments (@(
             "opacity_threshold_sweep.py", "-m", $BaselineModel, "-s", $Source,
             "--images", "images_2", "-r", "2", "--iteration", "30000",
             "--split", "train", "--thresholds"
-        ) + $Thresholds + @("--output", $BaselineSweep, "--quiet") `
+        ) + $Thresholds + @("--output", $BaselineSweep, "--quiet")) `
         -CompletionPath (Join-Path $BaselineSweep "summary.json")
 
     Invoke-LoggedStep `
         -Name "$Scene-opacity-sh-sweep" `
         -WorkingDirectory $OpacityShRoot `
-        -Arguments @(
+        -Arguments (@(
             "opacity_threshold_sweep.py", "-m", $OpacityShModel, "-s", $Source,
             "--images", "images_2", "-r", "2", "--iteration", "30000",
             "--split", "train", "--thresholds"
-        ) + $Thresholds + @("--output", $OpacityShSweep, "--quiet") `
+        ) + $Thresholds + @("--output", $OpacityShSweep, "--quiet")) `
         -CompletionPath (Join-Path $OpacityShSweep "summary.json")
 
     Invoke-LoggedStep `
