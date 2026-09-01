@@ -24,6 +24,75 @@ def summaries_by_threshold(report):
     return {row["threshold"]: row for row in report["summaries"]}
 
 
+def write_markdown_report(path, scalar_report, sh_report, rows):
+    scalar_model = scalar_report["model_path"]
+    sh_model = sh_report["model_path"]
+    baseline = rows[0]
+    near_lossless = [
+        row for row in rows
+        if row["threshold"] > 0 and row["opacity_sh_psnr_change"] >= -0.01
+    ]
+    low_loss = [
+        row for row in rows
+        if row["threshold"] > 0 and row["opacity_sh_psnr_change"] >= -0.1
+    ]
+
+    with open(path, "w", encoding="utf-8") as report:
+        report.write("# 原始 3DGS 与 Opacity-SH 阈值剔除对照\n\n")
+        report.write("## 实验配置\n\n")
+        report.write(f"- 原始模型：`{scalar_model}`\n")
+        report.write(f"- Opacity-SH 模型：`{sh_model}`\n")
+        report.write(f"- 训练迭代：{scalar_report['iteration']:,}\n")
+        report.write(f"- 评测 split：`{scalar_report['split']}`；视角数：{baseline['view_count']}\n")
+        report.write(f"- 原始高斯数：{baseline['scalar_model_total']:,}\n")
+        report.write(f"- Opacity-SH 高斯数：{baseline['opacity_sh_model_total']:,}\n\n")
+
+        report.write("## 对照结果\n\n")
+        report.write(
+            "| 阈值 | 原始 PSNR | 原始变化 | 原始候选减少 | 原始候选数 | "
+            "SH PSNR | SH 变化 | SH 候选减少 | SH 候选数 |\n"
+        )
+        report.write("| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+        for row in rows:
+            report.write(
+                f"| {row['threshold']:g} | {row['scalar_psnr_gt']:.6f} | "
+                f"{row['scalar_psnr_change']:+.6f} | "
+                f"{100.0 * row['scalar_candidate_reduction_ratio']:.3f}% | "
+                f"{row['scalar_render_candidates']:,.1f} | "
+                f"{row['opacity_sh_psnr_gt']:.6f} | "
+                f"{row['opacity_sh_psnr_change']:+.6f} | "
+                f"{100.0 * row['opacity_sh_candidate_reduction_ratio']:.3f}% | "
+                f"{row['opacity_sh_render_candidates']:,.1f} |\n"
+            )
+
+        report.write("\n## 场景内结论\n\n")
+        report.write(
+            f"- 无 opacity 剔除时，原始 PSNR 为 {baseline['scalar_psnr_gt']:.6f} dB，"
+            f"Opacity-SH 为 {baseline['opacity_sh_psnr_gt']:.6f} dB，"
+            f"差值为 {baseline['opacity_sh_minus_scalar_psnr']:+.6f} dB。\n"
+        )
+        if near_lossless:
+            selected = near_lossless[-1]
+            report.write(
+                f"- 在 PSNR 损失不超过 0.01 dB 的测试点中，Opacity-SH 最大阈值为 "
+                f"`{selected['threshold']:g}`，候选减少 "
+                f"{100.0 * selected['opacity_sh_candidate_reduction_ratio']:.3f}%。\n"
+            )
+        if low_loss:
+            selected = low_loss[-1]
+            report.write(
+                f"- 在 PSNR 损失不超过 0.1 dB 的测试点中，Opacity-SH 最大阈值为 "
+                f"`{selected['threshold']:g}`，候选减少 "
+                f"{100.0 * selected['opacity_sh_candidate_reduction_ratio']:.3f}%。\n"
+            )
+        report.write("- 阈值是否能跨场景通用，以多场景汇总报告中的最差场景结果为准。\n\n")
+
+        report.write("## 输出文件\n\n")
+        report.write("- `comparison.csv`：逐阈值对照表。\n")
+        report.write("- `comparison.json`：结构化完整指标。\n")
+        report.write("- `comparison_tradeoff.png`：PSNR 与候选减少趋势图。\n")
+
+
 def compare(args):
     scalar_report = load_report(args.scalar_summary)
     sh_report = load_report(args.sh_summary)
@@ -113,6 +182,12 @@ def compare(args):
     figure.tight_layout()
     figure.savefig(os.path.join(output_dir, "comparison_tradeoff.png"), dpi=180)
     plt.close(figure)
+    write_markdown_report(
+        os.path.join(output_dir, "RESULTS.md"),
+        scalar_report,
+        sh_report,
+        rows,
+    )
     print(json.dumps(comparison, indent=2))
 
 
