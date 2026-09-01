@@ -34,8 +34,6 @@ def load_model(model_params, args):
     dataset.model_path = os.path.abspath(args.model_path)
     gaussians = GaussianModel(dataset.sh_degree)
     scene = Scene(dataset, gaussians, load_iteration=args.iteration, shuffle=False)
-    if not gaussians.uses_opacity_sh:
-        raise ValueError("The loaded model does not contain opacity SH coefficients")
     return dataset, gaussians, scene
 
 
@@ -82,6 +80,7 @@ def write_chart(path, summaries):
 
 def evaluate(args, model_params, pipeline):
     dataset, gaussians, scene = load_model(model_params, args)
+    opacity_representation = "opacity_sh" if gaussians.uses_opacity_sh else "scalar_opacity"
     views = scene.getTrainCameras() if args.split == "train" else scene.getTestCameras()
     if not views:
         raise ValueError(f"No cameras found for split {args.split!r}")
@@ -136,6 +135,7 @@ def evaluate(args, model_params, pipeline):
                 counts = package["gaussian_counts"]
                 rows.append({
                     "view": view.image_name,
+                    "opacity_representation": opacity_representation,
                     "threshold": threshold,
                     "psnr_gt": psnr(image, ground_truth).mean().item(),
                     "ssim_gt": ssim(image, ground_truth).item(),
@@ -186,6 +186,7 @@ def evaluate(args, model_params, pipeline):
 
     report = {
         "model_path": os.path.abspath(args.model_path),
+        "opacity_representation": opacity_representation,
         "iteration": scene.loaded_iter,
         "split": args.split,
         "thresholds": thresholds,
@@ -226,7 +227,7 @@ def evaluate(args, model_params, pipeline):
 
 
 if __name__ == "__main__":
-    parser = ArgumentParser(description="Measure opacity-SH culling threshold quality/count tradeoffs")
+    parser = ArgumentParser(description="Measure opacity culling threshold quality/count tradeoffs")
     model = ModelParams(parser, sentinel=True)
     pipeline_group = PipelineParams(parser)
     parser.add_argument("--output", required=True)

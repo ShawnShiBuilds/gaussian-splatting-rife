@@ -66,7 +66,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
         opacity_mask = view_opacity.squeeze(-1) >= cull_threshold
     else:
         view_opacity = pc.get_opacity
-        opacity_mask = torch.ones_like(frustum_mask)
+        opacity_mask = view_opacity.squeeze(-1) >= cull_threshold
 
     render_mask = frustum_mask & opacity_mask
     render_indices = render_mask.nonzero(as_tuple=True)[0]
