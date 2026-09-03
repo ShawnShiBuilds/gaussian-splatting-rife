@@ -1,69 +1,50 @@
-# 纯 GPU 的 3DGS 梯度感知超分设计
+# 纯 GPU 的 3DGS 渲染期梯度超分设计
 
-## 1. 目标
+## 1. 范围和约束
 
-本方案参考 3DGS³ 的 Gradient-Aware Super-Sampling（GASS）思路，在低分辨率
-3DGS 光栅化时同步输出屏幕空间颜色梯度，再由 GPU 上的超分模块生成 `S` 倍图像。
-目标数据流为：
+本方案参考 3DGS³ 的 Gradient-Aware Super-Sampling 思路，但只改渲染路径：低
+分辨率 3DGS 光栅化同步输出屏幕空间颜色梯度，随后由无需训练的 CUDA Hermite
+重建器生成 `S` 倍图像。
 
 ```text
 3D Gaussians
     |
     v
-CUDA rasterizer (1/S resolution)
+CUDA rasterizer (H x W)
     |-- RGB             [3, H, W]
     |-- dRGB/dx,dRGB/dy [6, H, W]
     |-- inverse depth   [1, H, W]
     `-- opacity         [1, H, W]
               |
               v
-gradient-aware SR (CUDA baseline or TensorRT network)
+edge-aware bicubic Hermite CUDA kernel
               |
               v
 high-resolution RGB [3, S*H, S*W]
 ```
 
-这里的“纯 GPU”指帧内图像、梯度、几何特征、历史特征和超分结果始终驻留在
-GPU；CPU 只提交 kernel/推理任务，不读取或重排像素数据。渲染路径中禁止
-`.cpu()`、`.numpy()` 和每帧 `cudaDeviceSynchronize()`。
+必须满足以下约束：
 
-### 非目标
+- 不修改训练入口、训练参数、损失函数、数据集或 3DGS 优化流程。
+- 不扩展 rasterizer backward；新增梯度和超分输出仅用于 inference mode。
+- 不引入需要本仓库训练的网络或权重。
+- 帧内 RGB、梯度、几何特征和超分结果始终驻留 GPU，不做 host readback。
+- 第一版只做单帧空间超分，不做帧插值、history warp 或 ConvGRU。
 
-- 第一阶段不复现 3DGS³ 的帧插值模块。
-- 不把 GLSL `dFdx/dFdy` 直接移植到 CUDA；CUDA 没有对应的 fragment quad
-  intrinsic。
-- 不声称复现论文未公开的网络通道数、训练数据和 TensorRT plugin 细节。
-- 第一阶段不让超分损失反向更新 3DGS。若联合训练，梯度图输出会引入二阶导数，
-  需要单独扩展 rasterizer backward。
+## 2. 与 3DGS³ 的关系
 
-## 2. 论文依据和工程边界
-
-3DGS³ 将低分辨率像素颜色及其水平、垂直梯度用于 Hermite-inspired
-super-sampling，并用卷积、时序 refinement 和转置卷积生成每个像素对应的
-`S x S` 高分辨率块。论文给出的像素颜色导数为：
+3DGS³ 使用颜色及其水平、垂直屏幕梯度，通过 `3 x 3` 邻域形成
+Hermite-inspired super-sampling 特征。论文给出的颜色导数为：
 
 ```text
 dI/dx = sum_i c_i * ((dT_i/dx) * alpha_i + T_i * d(alpha_i)/dx)
 dI/dy = sum_i c_i * ((dT_i/dy) * alpha_i + T_i * d(alpha_i)/dy)
 ```
 
-其中前向透射率递推为 `T_(i+1) = T_i * (1 - alpha_i)`。本文档沿用该解析
-梯度，但针对本仓库当前 CUDA 公式给出可直接实现的符号和更新顺序。
-
-以下内容属于论文事实：
-
-- GASS 使用颜色和屏幕空间颜色梯度，并使用 `3 x 3` 邻域建立局部映射。
-- 论文的完整 refinement 还使用深度、法线视角项和 warped history feature。
-- 训练损失由 Charbonnier 重建损失与权重 `0.1` 的 Laplacian L1 损失组成。
-- 论文实现将梯度、motion 和 warping 放在 CUDA kernel 中，并使用 TensorRT 推理。
-
-以下内容是适配本仓库的工程选择，需要通过消融实验确定：
-
-- MVP 输入使用 RGB、六通道 RGB 梯度、逆深度和 opacity，共 11 通道。
-- 网络宽度从 `C=32` 开始评估；这不是论文公开参数。
-- 部署优先评估 `conv + pixel shuffle`，同时保留论文描述的 transposed
-  convolution 版本做对照。pixel shuffle 可降低棋盘格风险，但属于实现调整。
-- 在法线输出可用前，不阻塞空间超分；法线和 `N dot V` 放在后续里程碑。
+论文后续使用学习式卷积和时序 refinement。本方案只采用其“在 compositing 中
+累计解析梯度”和“使用局部颜色及梯度重建子像素”两个原则，以确定性的二维
+bicubic Hermite 插值代替学习式模块。因此这是适合当前仓库约束的渲染期方案，
+不是 3DGS³ 网络的完整复现。
 
 ## 3. 光栅化阶段的解析梯度
 
@@ -90,21 +71,21 @@ d(alpha)/dx = alpha_raw * d(power)/dx
 d(alpha)/dy = alpha_raw * d(power)/dy
 ```
 
-当 `alpha_raw >= 0.99` 时，沿用 `min` 的分段定义，将两个 alpha 导数设为 0。
-当 Gaussian 被 `power > 0`、`alpha < 1/255` 或当前内核的 early termination
-跳过时，它也不参与颜色和梯度累计。这些阈值处不可微，验证时应避开阈值邻域。
+当 `alpha_raw >= 0.99` 时，沿用 `min` 的分段定义，将 alpha 导数设为 0。被
+`power > 0`、`alpha < 1/255` 或当前 early termination 跳过的 Gaussian 也不参与
+颜色和梯度累计。阈值处不可微，数值验证需避开其邻域。
 
-### 3.2 同一 pass 的递推
+### 3.2 同一 pass 递推
 
-每个像素线程增加以下寄存器状态：
+启用超分的 kernel specialization 为每个像素线程增加：
 
 ```text
 T, dTdx, dTdy
 C[3], dCdx[3], dCdy[3]
 ```
 
-初值为 `T=1`，其他量为 0。每个有效 Gaussian 必须先保存旧透射率，再按以下
-顺序更新：
+初值为 `T=1`，其他量为 0。每个有效 Gaussian 必须使用旧透射率按下列顺序
+更新：
 
 ```cpp
 const float old_T = T;
@@ -135,300 +116,301 @@ dTdy = old_dTdy * (1.0f - alpha) - old_T * dalpha_dy;
 T = old_T * (1.0f - alpha);
 ```
 
-不能先更新 `T` 再计算梯度，否则会错误地多乘一次 `(1-alpha)`。最终背景项也
-必须求导：
+不能先更新 `T` 再计算梯度，否则会多乘一次 `(1-alpha)`。最终背景项也要参与
+导数：
 
 ```text
-I[ch]       = C[ch]     + T     * background[ch]
-dI[ch]/dx   = dCdx[ch]  + dTdx  * background[ch]
-dI[ch]/dy   = dCdy[ch]  + dTdy  * background[ch]
-opacity     = 1 - T
+I[ch]     = C[ch]    + T    * background[ch]
+dI[ch]/dx = dCdx[ch] + dTdx * background[ch]
+dI[ch]/dy = dCdy[ch] + dTdy * background[ch]
+opacity   = 1 - T
 ```
 
-该方案保持“一线程一像素”，不需要 atomic、跨线程规约或第二次读取所有
-Gaussian。主要成本是每线程 8 个附加 float 寄存器（`dTdx/dTdy` 和两组 RGB
-导数）以及每个有效 Gaussian 的额外 FMA。实现后必须检查 register count 和
-occupancy；若出现明显 spill，可将 RGB 和 gradient 写成 `float3` 并比较编译器
-生成结果，不能直接以 FP16 累计透射率导数。
+该实现保持“一线程一像素”，不需要 atomic 或跨线程规约。新增 8 个 float 累计
+量可能降低 occupancy，需检查 register count 和 local-memory spill。透射率及其
+导数必须用 FP32 累计；输出可在后续 kernel 中转换为 FP16。
 
-### 3.3 梯度坐标和颜色空间
+### 3.3 `dFdx/dFdy` 参考实现
 
-- 输出单位定义为“每个低分辨率像素”的颜色变化，即 `dI/dx_lr`、`dI/dy_lr`。
-- 若网络内部把坐标归一化到 `[-1,1]`，应在网络输入适配层显式缩放，不能在
-  rasterizer 中隐式改变定义。
-- 梯度在 exposure 和最终 RGB clamp 之前计算。若部署应用线性 exposure，颜色
-  和梯度都乘同一 exposure scale；不要对 clamp 后颜色重新解释导数。
-- 建议 rasterizer 先输出 FP32。推理入口通过 fused cast/normalize kernel 转为
-  FP16，避免在 compositing 中累计 FP16 误差。
-
-## 4. `dFdx/dFdy` 参考路径
-
-GLSL 的 `dFdx/dFdy` 通常来自相邻 fragment invocation 的差分，适合验证“图像
-梯度是否有助于超分”，但它不是 Gaussian 连续函数的解析导数，而且在分支和
-边界处有实现相关语义。CUDA 中可提供独立的 tiled finite-difference kernel：
+CUDA 没有 GLSL fragment quad 的 `dFdx/dFdy` intrinsic。可实现独立的 tiled
+finite-difference kernel 作为调试和回退路径：
 
 ```text
 dx[:, y, x] = 0.5 * (rgb[:, y, x+1] - rgb[:, y, x-1])
 dy[:, y, x] = 0.5 * (rgb[:, y+1, x] - rgb[:, y-1, x])
 ```
 
-边界使用单边差分。kernel 用 shared-memory halo 读取 RGB，输出同样的
-`[6,H,W]` tensor contract。它有三个用途：
+边界使用单边差分。该 kernel 输出与解析梯度相同的 `[6,H,W]` contract，可用于
+打通渲染路径和定位导数符号、背景项错误。生产默认采用解析梯度，因为它直接
+表示连续 Gaussian 场的导数，且不增加一次全图读写。
 
-1. 在解析梯度完成前打通 SR 数据流。
-2. 作为训练消融基线，比较 image finite difference 与 analytic gradient。
-3. 快速发现解析公式、背景项或坐标符号错误。
+### 3.4 坐标和颜色约定
 
-生产默认采用解析梯度，因为它在一次 compositing 中得到连续 Gaussian 场的
-导数，不会增加第二次全图读写，且更符合 3DGS³ 的推导。
+- 梯度单位为每个低分辨率像素的颜色变化，即 `dI/dx_lr`、`dI/dy_lr`。
+- 梯度在 exposure 和最终 RGB clamp 前定义。线性 exposure 必须同时作用于 RGB
+  和两个梯度向量。
+- 超分 kernel 的输入为 linear RGB；输出完成后再执行显示颜色空间转换和 clamp。
+- 若渲染器启用抗锯齿或其他改变 Gaussian conic/opacity 的逻辑，梯度必须使用
+  同一有效 `conic_opacity`，不能从原始参数重新计算。
 
-## 5. Rasterizer 接口改造
+## 4. 渲染接口集成
 
-### 5.1 修改范围
+### 4.1 不影响训练的隔离方式
 
-实现解析梯度时需要沿现有调用链增加可选输出：
+底层使用 `renderCUDA<CHANNELS, WRITE_GRADIENT>` 编译期模板分派：
 
-| 文件 | 修改 |
-| --- | --- |
-| `cuda_rasterizer/forward.cu`, `forward.h` | 累计并写出六通道梯度 |
-| `cuda_rasterizer/rasterizer_impl.cu`, `.h` | 将 gradient pointer 传入 render |
-| `cuda_rasterizer/rasterizer.h` | 扩展 forward 签名 |
-| `rasterize_points.cu`, `rasterize_points.h` | 分配 CUDA tensor 并返回 |
-| `ext.cpp` | pybind tuple 与 C++ 声明保持一致 |
-| `diff_gaussian_rasterization/__init__.py` | 暴露可选输出并保存 backward context |
-| `gaussian_renderer/__init__.py` | 向上层返回 `screen_gradient` 和 `opacity` |
+- `WRITE_GRADIENT=false`：现有训练和普通渲染调用，代码路径和三元返回值不变。
+- `WRITE_GRADIENT=true`：仅由新增 inference API 调用，输出 RGB、解析梯度、逆
+  深度和 opacity，并立即进入超分 kernel。
 
-### 5.2 Tensor contract
+仅传空 gradient 指针不足以保证编译器消除梯度寄存器，所以必须使用编译期
+specialization。新增 `_C.rasterize_gaussians_sr`，不要修改现有 autograd
+function 的 backward 或返回契约。Python wrapper 在 `torch.inference_mode()` 下
+调用该接口，并对输入执行 `detach()`，防止误入训练图。
 
-建议新增接口而不是无条件改变所有训练调用：
+建议上层接口为：
 
 ```python
-result = render(
+result = render_super_resolved(
     camera,
     gaussians,
     pipeline,
     background,
-    return_screen_gradients=True,
+    scale=4,
+    method="hermite",
 )
 
-result["render"]          # float32 CUDA [3, H, W]
-result["screen_gradient"] # float32 CUDA [6, H, W]
-                              # channels: dx.RGB, dy.RGB
-result["depth"]           # float32 CUDA [1, H, W], current inverse depth
-result["opacity"]         # float32 CUDA [1, H, W], 1-final_T
+result["render"]        # float32 CUDA [3, S*H, S*W]
+result["render_lowres"] # float32 CUDA [3, H, W]，可选调试输出
+result["depth"]         # float32 CUDA [1, H, W]
 ```
 
-底层 kernel 使用 `renderCUDA<CHANNELS, WRITE_GRADIENT>` 编译期模板分派。
-`WRITE_GRADIENT=false` 的 specialization 完全不声明梯度累计变量，确保普通训练
-不承担额外寄存器和显存开销；仅传空指针不足以保证编译器消除寄存器。
+默认不向 Python 暴露 gradient/opacity，减少 tensor 生命周期。C++ launcher 将
+rasterizer 的临时 CUDA tensor 直接传给 Hermite kernel；`debug_aux=True` 时才将
+它们加入 result。
 
-为避免改变现有 autograd function 的固定三元返回契约，建议新增
-`_C.rasterize_gaussians_with_aux` 和对应的只用于前向推理/数据生成的 Python
-wrapper，返回 `(color, radii, depth, gradient, opacity)`。旧
-`_C.rasterize_gaussians` 继续分派原 specialization 并保持原返回值。opacity 可在
-aux specialization 中由已有 `final_T` 直接写入独立输出 tensor，不增加
-compositing pass。
+### 4.2 修改范围
 
-MVP 将 `screen_gradient` 视为不可求导的辅助输入。若要联合训练 SR 和 3DGS，
-`grad_out_screen_gradient` 对 Gaussian 参数的反传包含屏幕导数与参数导数的混合
-二阶项，不能静默忽略。应新增明确的 joint-training mode，并用 PyTorch 小场景
-参考实现验证其 backward。
+| 文件 | 修改 |
+| --- | --- |
+| `cuda_rasterizer/forward.cu`, `forward.h` | 新增解析梯度 specialization |
+| `cuda_rasterizer/rasterizer_impl.cu`, `.h` | 增加 inference-only forward launcher |
+| `cuda_rasterizer/rasterizer.h` | 声明 SR forward，不改 backward |
+| `rasterize_points.cu`, `rasterize_points.h` | 分配临时 CUDA tensor，调用 SR kernel |
+| `cuda_rasterizer/super_resolution.cu`, `.h` | 新增 Hermite 超分 kernel |
+| `ext.cpp` | 新增 `rasterize_gaussians_sr` binding |
+| `diff_gaussian_rasterization/__init__.py` | 新增非 autograd 的 inference wrapper |
+| `gaussian_renderer/__init__.py` | 新增 `render_super_resolved`，现有 `render` 不变 |
+| 渲染脚本/viewer 调用点 | 用显式开关选择 SR 路径并设置目标 scale |
 
-## 6. 超分模块
+## 5. 无训练的梯度 Hermite 超分
 
-### 6.1 输入预处理
+### 5.1 子像素映射
 
-空间 MVP 输入为：
+对高分辨率像素中心 `(xh,yh)`，使用 half-pixel convention 映射到低分辨率：
 
 ```text
-x = concat(
-    rgb,                         # 3
-    clamp(drgb_dx, -gmax, gmax), # 3
-    clamp(drgb_dy, -gmax, gmax), # 3
-    normalized_inverse_depth,    # 1
-    opacity                      # 1
-)                               # [B, 11, H, W]
+x = (xh + 0.5) / S - 0.5
+y = (yh + 0.5) / S - 0.5
+x0 = floor(x), x1 = x0 + 1, u = x - x0
+y0 = floor(y), y1 = y0 + 1, v = y - y0
 ```
 
-`gmax` 用训练集 percentile（例如 P99.9）确定并固化到模型配置；深度只在
-`opacity > epsilon` 的位置归一化，空背景置 0。预处理应由一个 fused CUDA
-kernel 完成 FP32 到 FP16 转换、裁剪和拼接，避免多个临时 tensor。
+图像边界 clamp 到最近低分辨率像素，并将越界方向的 tangent 设为 0，避免边界
+外推。该约定需与相机缩放和参考 bicubic 实现保持一致。
 
-### 6.2 固定 Hermite 基线
+### 5.2 Bicubic Hermite patch
 
-先实现无训练的 CUDA baseline，用于验证梯度信息和整条 GPU pipeline：
-
-1. 每个高分辨率样本映射到低分辨率坐标。
-2. 读取周围 `3 x 3` RGB、`dRGB/dx` 和 `dRGB/dy` tile。
-3. 在主插值方向使用 cubic Hermite basis，根据局部 gradient magnitude 调整
-   tangent，并以正交方向的插值补齐二维结果。
-4. 用邻域 RGB 的 min/max 对结果做范围约束，抑制边缘过冲。
-5. opacity 低于阈值或梯度异常时退化到 bicubic/bilinear。
-
-这一路径必须与普通 bicubic 共用输入和输出 contract。它用于正确性测试和性能
-下界，不应被描述成对论文学习式 GASS 的完整复现。
-
-### 6.3 GASS 风格生产网络
-
-建议的第一版空间网络：
+每个 HR 像素读取低分辨率 cell 四个角的：
 
 ```text
-[B, 11, H, W]
-  -> Conv3x3(11, C) + SiLU
-  -> 4 x residual block(Conv3x3, SiLU, Conv3x3)
-  -> Conv3x3(C, 3*S*S)
-  -> PixelShuffle(S)
-  -> RGB residual + bilinear(rgb)
-  -> [B, 3, S*H, S*W]
+f00, f10, f01, f11       # RGB
+fx00, fx10, fx01, fx11   # dRGB/dx
+fy00, fy10, fy01, fy11   # dRGB/dy
+fxy00, fxy10, fxy01, fxy11
 ```
 
-起始超参为 `C=32`、`S in {2,4}`，并与 `C=48`、论文式 transposed convolution
-做消融。网络直接输出 RGB residual，使零初始化输出等于 bilinear，便于训练
-稳定和故障回退。
-
-完整 refinement 阶段再增加：
+解析 rasterizer 不直接输出混合导数。用相邻一阶导数的对称估计，并取两种估计
+的平均，以使用 `3 x 3` 邻域并降低噪声：
 
 ```text
-current spatial feature + warped previous feature
-  -> ConvGRU
-  -> delta_feature
-  -> current feature + delta_feature
-  -> upsampling head
+fxy(x,y) = 0.25 * (
+    fx(x,y+1) - fx(x,y-1) +
+    fy(x+1,y) - fy(x-1,y)
+)
 ```
 
-历史 feature 必须在场景切换、相机 teleport、分辨率/scale 改变、曝光模式改变和
-丢帧后清空。无可靠 motion vector 前不要启用历史融合；错误 warping 通常比纯
-空间模型产生更明显的拖影。后续可参考 RaDe-GS 风格输出 normal，并加入
-`N dot V`、motion 和 disocclusion mask。
-
-### 6.4 GPU 调度
-
-- PyTorch 扩展使用当前 CUDA stream，不创建隐式 default-stream dependency。
-- TensorRT execution context 绑定同一 stream；输入可直接绑定 rasterizer 输出或
-  fused-preprocess 输出地址。
-- 模型 engine 按 `(S,H,W,dtype)` 缓存 optimization profile，resize 时异步重建或
-  选择已有 profile。
-- 展示端优先使用 CUDA/OpenGL interop surface 或 external semaphore；不经过
-  pageable host memory。
-- CUDA graph 只在分辨率、tensor address 和控制流稳定后启用。
-
-## 7. 训练方案
-
-### 7.1 数据
-
-对同一相机和同一冻结 3DGS 模型生成配对数据：
-
-- GT：以目标分辨率直接渲染的 RGB，或有严格相机标定的原始高分辨率图像。
-- LR：将相机内参和 viewport 同比缩小 `S` 倍后直接 rasterize；不能仅把 GT
-  下采样，否则无法覆盖 3DGS 低分辨率 rasterization 的误差分布。
-- 输入：LR RGB、解析梯度、逆深度、opacity；finite difference gradient 作为
-  独立消融组。
-- 增强：曝光、背景颜色和轻微相机扰动，但 RGB 与 gradient 必须应用一致的线性
-  颜色变换。
-
-划分必须按 scene/camera 隔离，避免相邻视角泄漏。可先按论文思路在单场景验证，
-再做跨场景训练和逐场景 fine-tune 的对照。
-
-### 7.2 损失
-
-沿用论文描述：
+边界改用单边差分。随后对每个 RGB 通道计算标准 bicubic Hermite patch：
 
 ```text
-L_char = mean(sqrt((pred - gt)^2 + epsilon^2))
-L_lap  = mean(abs(Laplacian(pred) - Laplacian(gt)))
-L      = L_char + 0.1 * L_lap
+h(t) = [2t^3-3t^2+1, t^3-2t^2+t, -2t^3+3t^2, t^3-t^2]
+
+P = [ f00   fy00   f01   fy01
+      fx00  fxy00  fx01  fxy01
+      f10   fy10   f11   fy11
+      fx10  fxy10  fx11  fxy11 ]
+
+rgb_h = h(u) * P * transpose(h(v))
 ```
 
-建议 `epsilon=1e-3` 作为起始值并记录到 checkpoint metadata。可增加低权重 temporal
-consistency loss，但只能在 motion/occlusion 有可靠监督后启用，且必须单独报告
-对静态质量和拖影的影响。
+这里 `h` 的排列与矩阵布局必须成对实现，并以 constant/ramp 单元测试锁定，避免
+行列转置错误。所有 derivative 都以 LR pixel 为单位，因此不额外乘 `S`。
 
-## 8. 性能与显存预算
+### 5.3 深度和透明度边界保护
 
-以 `960 x 540` LR、`4x` 超分、batch 1 为例：
+Hermite 会跨越 cell 插值，前景/背景或遮挡边界处可能产生错误混色。每个 HR
+像素先计算四角兼容性：
 
-- 六通道 gradient FP32 约 `11.9 MiB`，FP16 约 `5.9 MiB`。
-- 11 通道 fused network input FP16 约 `10.9 MiB`。
-- `C=32` 的 LR feature FP16 约 `31.6 MiB`；加入 ConvGRU history 后至少再增加
-  一份同尺寸状态。
+```text
+valid_i = opacity_i >= alpha_min
+depth_edge = abs(q_i - q_ref) > tau_q * max(abs(q_ref), q_floor)
+alpha_edge = abs(opacity_i - opacity_ref) > tau_alpha
+```
 
-实现后按 GPU 型号分别记录：rasterizer、gradient overhead、preprocess、SR 和
-display interop 的 CUDA event 时间。验收目标应基于现有 rasterizer 基线设置，
-例如：
+当前 rasterizer 的 depth 输出实际为 `sum_i((1/z_i) * alpha_i * T_i)`，不是已经
+归一化的表面逆深度。因此先在 kernel 寄存器中计算
+`q = weighted_inverse_depth / max(opacity, alpha_min)`，再执行上面的兼容性判断；
+不需要生成额外的全图 tensor。选择距离 HR 样本最近且有效的角作为 `ref`。
+建议初值：`alpha_min=1/255`、`tau_q=0.02`、
+`tau_alpha=0.15`，均为渲染参数而非训练参数。
+
+- 四角兼容：使用完整 Hermite patch。
+- 检测到边界：只在与 `ref` 兼容的样本间做归一化 bilinear；无兼容邻居时采用
+  nearest `ref`。
+- 全部为背景：普通 bilinear RGB，避免无几何背景出现块状边界。
+
+这会牺牲遮挡边界处少量锐度，但避免跨深度表面的颜色 ringing。
+
+### 5.4 Tangent 限制和过冲抑制
+
+解析 Gaussian 梯度在 alpha clamp/cutoff 附近可能很大。对每条 cell edge 和每个
+颜色通道，使用 monotone cubic limiter：
+
+```text
+delta = f1 - f0
+if abs(delta) < epsilon or m0*delta <= 0: m0 = 0
+if abs(delta) < epsilon or m1*delta <= 0: m1 = 0
+scale = min(1, 3*abs(delta) / max(abs(m0)+abs(m1), epsilon))
+m0 *= scale
+m1 *= scale
+```
+
+分别限制 x/y tangents。最终结果 clamp 到兼容邻域 RGB 的
+`[min-epsilon_color, max+epsilon_color]`，建议 `epsilon_color=1/1024`。混合导数
+也限制到四角一阶导数绝对值上界，避免孤立 fxy 尖峰。
+
+### 5.5 CUDA kernel 组织
+
+- 一个 thread 输出一个 HR pixel；block 建议从 `16 x 16` 开始 profile。
+- 一个 block 把所需 LR RGB/gradient/depth/opacity 及 1 像素 halo 搬入 shared
+  memory，复用 `S x S` 输出对应的低分辨率邻域。
+- RGB 与 gradient 以 planar tensor 接入，shared memory 中可重排为 `float4`/
+  `half4`；第一版全部用 FP32 验证，再评估 FP16 输入、FP32 插值。
+- `S` 提供 2 和 4 的模板 specialization，避免内层动态除法和分支。
+- Hermite、edge fallback 和最终 clamp 在同一 kernel 完成，不产生中间 HR tensor。
+
+## 6. GPU 调度和运行时开关
+
+- PyTorch CUDA 扩展必须使用 current CUDA stream，不引入 default-stream 隐式同步。
+- 禁止每帧 `.cpu()`、`.numpy()`、host memcpy 和 `cudaDeviceSynchronize()`。
+- viewer 优先使用 CUDA/OpenGL interop surface 或 external semaphore 显示 HR 输出。
+- 分辨率稳定后可 capture CUDA graph；resize 或 scale 改变时重新 capture。
+
+建议运行参数：
+
+```text
+--super-resolution {off,hermite,bilinear}
+--super-resolution-scale {2,4}
+--sr-depth-threshold 0.02
+--sr-opacity-threshold 0.15
+--sr-debug-aux
+```
+
+`off` 必须调用原渲染路径。任何 SR kernel launch/CUDA error 都应终止当前调用并
+报告错误；不要在错误后静默显示未初始化 buffer。显式选择 `bilinear` 可用于性能
+和质量基线。
+
+## 7. 性能与显存预算
+
+以 `960 x 540` LR、`4x` 超分为例：
+
+- 六通道 gradient FP32 约 `11.9 MiB`。
+- inverse depth 与 opacity FP32 合计约 `4.0 MiB`。
+- 3840 x 2160 RGB FP32 输出约 `94.9 MiB`；若显示链支持 FP16 surface，可降低
+  输出带宽和显存，但需验证颜色精度。
+
+目标按具体 GPU 和场景测量，不引用论文硬件结果作为承诺：
 
 - 解析梯度使 LR rasterizer 时间增加不超过 25%。
+- Hermite kernel 不产生额外全分辨率中间图像。
 - 整体 `4x` 路径相对原生 4K rasterization 至少有 1.5 倍吞吐提升。
-- PSNR/SSIM 不低于同尺度 bicubic，并显著改善边缘区域指标。
+- 质量不低于同坐标约定的 bicubic，edge-mask 指标应有改善。
 
-这些是项目门槛，不是 3DGS³ 论文结果承诺。若寄存器压力导致 rasterizer 超过
-预算，可回退到 fused finite-difference kernel，并保留相同 SR 接口。
+若同 pass 梯度的 register spill 超出预算，可切换 finite-difference kernel。两者
+保持同一超分输入 contract，不影响上层渲染接口。
 
-## 9. 验证计划
+## 8. 验证计划
 
-### 9.1 梯度正确性
+### 8.1 解析梯度
 
 1. 单 Gaussian、无 clamp、非黑背景：解析导数对比 `epsilon=1e-3` 的 central
-   finite difference，分别覆盖中心、椭圆长短轴和尾部。
-2. 多 Gaussian：覆盖不同深度顺序和半透明叠加，确保 `dT` 递推正确。
+   finite difference，覆盖中心、椭圆长短轴和尾部。
+2. 多 Gaussian 和不同深度顺序：验证 `dT` 递推。
 3. 纯背景或常量颜色：梯度应为 0。
-4. 非零背景：验证最终 `dT * background` 项。
-5. alpha clamp、`1/255` cutoff 和 `T<1e-4` 附近：确认数值有限，并在误差统计中
-   标记分段边界。
-6. CUDA 输出对比一个小尺寸 FP64 PyTorch/CPU reference；容差按绝对误差和相对
-   误差共同判断。
+4. 非零背景：验证 `dT * background` 项。
+5. alpha clamp、cutoff 和 early-out 附近：确认有限值并标记分段边界。
+6. CUDA 对比小尺寸 FP64 reference，检查绝对误差和相对误差。
 
-### 9.2 超分正确性
+以上是独立渲染测试，不接入训练或 autograd。
 
-- constant、linear ramp：Hermite 输出应保持常量/线性趋势。
-- impulse、checkerboard、斜边和细线：检查 ringing、checkerboard artifact 和
-  亚像素相位。
-- 梯度通道置零/打乱/换成 finite difference：确认网络确实使用梯度，而不是只做
-  RGB super-resolution。
-- `S=2/4`、奇数 H/W、非 16 对齐尺寸和图像边界。
-- camera cut、resize 和 scene reset 后 history 清零，无旧帧残影。
+### 8.2 Hermite 超分
 
-### 9.3 系统验收
+- constant：输出严格保持常量。
+- x/y/xy linear ramp：在非边界区域误差接近浮点精度。
+- quadratic patch：锁定 derivative 单位、矩阵布局和 half-pixel convention。
+- impulse、checkerboard、斜边和细线：检查 ringing 和亚像素相位。
+- 前后景深度阶跃、透明物体边缘：确认启用 fallback，无跨表面颜色过冲。
+- `S=2/4`、奇数 H/W、非 16 对齐尺寸和所有图像边界。
+- 解析梯度与 finite difference 两种输入均无 NaN/Inf。
 
-- 报告全图和 edge-mask 下的 PSNR、SSIM、LPIPS。
-- 用 Nsight Systems 确认 raster、preprocess、TensorRT、interop 在预期 stream 上，
-  帧间无 host memcpy 和 device-wide synchronize。
-- 用 Nsight Compute 检查 gradient 版本的 register、occupancy、DRAM throughput 和
-  local-memory spill。
-- 与 LR bicubic、LR fixed Hermite、LR neural SR、原生 HR rasterization 四组比较
-  质量、平均/尾延迟和显存峰值。
+### 8.3 系统验收
 
-## 10. 里程碑
+- 比较 LR bilinear、LR bicubic、LR Hermite、原生 HR rasterization 的 PSNR、SSIM、
+  edge-mask PSNR、平均/尾延迟和显存峰值。
+- Nsight Systems 确认无 host pixel copy 和 device-wide synchronization。
+- Nsight Compute 检查 raster gradient specialization 的 register、occupancy、DRAM
+  throughput、spill，以及 Hermite kernel 的 shared-memory bank conflict。
+- `--super-resolution off` 的输出和性能与修改前保持一致。
+
+## 9. 实施顺序
 
 | 阶段 | 交付 | 退出条件 |
 | --- | --- | --- |
-| M0 | CUDA finite-difference gradient + bicubic/Hermite baseline | 数据全程 GPU，基础图案测试通过 |
-| M1 | rasterizer 同 pass 解析 RGB gradient | 与数值差分和 reference 对齐，无 NaN/Inf |
-| M2 | 固定 Hermite CUDA SR | 优于 bilinear 边缘质量，性能达到实时预算 |
-| M3 | 空间 GASS 风格网络 + TensorRT | 指标优于 bicubic/Hermite，profile 无 host copy |
-| M4 | normal、motion、warp、ConvGRU refinement | camera cut/disocclusion 测试无明显拖影 |
-| M5 | 可选联合训练 | 二阶 backward 有数值梯度测试，不影响旧训练路径 |
+| R0 | CUDA finite difference + bilinear | inference API 和纯 GPU 数据流打通 |
+| R1 | rasterizer 同 pass 解析 RGB gradient | 数值差分/reference 测试通过 |
+| R2 | bicubic Hermite CUDA kernel | constant/ramp/边界测试通过 |
+| R3 | depth/opacity fallback 与 limiter | 遮挡边界无明显 ringing |
+| R4 | viewer/渲染脚本开关与 profiling | SR off 无回归，4x 达到性能目标 |
 
-每个阶段保留上一阶段作为运行时 fallback。默认策略可按能力选择：
+运行时回退顺序：
 
 ```text
-TensorRT engine available -> neural SR
-else analytic gradient available -> fixed Hermite SR
-else -> bicubic
+analytic gradient + Hermite available -> Hermite SR
+else finite difference available       -> Hermite SR
+else                                   -> bilinear
 ```
 
-## 11. 主要风险
+## 10. 风险
 
-- **解析梯度符号或透射率顺序错误**：用单 Gaussian 和非零背景的数值差分锁定。
-- **alpha 分段造成尖峰**：训练时裁剪/归一化 gradient，并保留 opacity 供网络判断。
-- **register spill 抵消低分辨率收益**：按实际 SASS/profile 决定同 pass 或第二 pass。
-- **深度边界归一化不稳定**：以 opacity mask 做 robust scene-local normalization。
-- **转置卷积棋盘格**：与 resize-conv/pixel shuffle 对照，默认采用伪影更小者。
-- **时序拖影**：空间版本先上线；motion、occlusion 和 reset 机制齐备后再启用 GRU。
-- **联合训练错误地丢弃梯度图反传**：MVP 明确冻结 3DGS，并在 API 层阻止该模式。
+- **梯度符号或透射率顺序错误**：用单 Gaussian 和非零背景数值差分锁定。
+- **alpha 分段造成尖峰**：使用 monotone limiter 和邻域范围 clamp。
+- **跨遮挡边界混色**：使用 inverse-depth/opacity compatibility fallback。
+- **register spill 抵消收益**：编译期隔离原 kernel，必要时回退第二 pass 差分。
+- **Hermite shared memory 过大**：按实际 occupancy 调整 block，必要时使用 texture/
+  read-only cache 版本。
+- **显示链路发生 host copy**：以 CUDA interop 和 profiler 作为验收条件。
 
-## 12. 参考
+## 11. 参考
 
 - [3DGS³: Joint Super-Sampling and Frame Interpolation for Real-Time Large-Scale 3DGS Rendering](https://arxiv.org/abs/2605.11489)
 - [3D Gaussian Splatting for Real-Time Radiance Field Rendering](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/)
-- [Upscale-GS](https://arxiv.org/abs/2503.08541)
-- [RaDe-GS](https://arxiv.org/abs/2406.01467)

@@ -6,7 +6,7 @@ Bernhard Kerbl*, Georgios Kopanas*, Thomas Leimkühler, George Drettakis (* indi
 
 ## Design Notes
 
-- [Pure-GPU gradient-aware 3DGS super-resolution design](docs/gpu_gradient_super_resolution_design.md)
+- [Render-only GPU gradient-aware 3DGS super-resolution design](docs/gpu_gradient_super_resolution_design.md)
 
 This repository contains the official authors implementation associated with the paper "3D Gaussian Splatting for Real-Time Radiance Field Rendering", which can be found [here](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/). We further provide the reference images used to create the error metrics reported in the paper, as well as recently created, pre-trained models. 
 
