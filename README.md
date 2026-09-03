@@ -8,6 +8,17 @@ Bernhard Kerbl*, Georgios Kopanas*, Thomas Leimkühler, George Drettakis (* indi
 
 - [Render-only GPU gradient-aware 3DGS super-resolution design](docs/gpu_gradient_super_resolution_design.md)
 
+Render a trained model at one quarter of the target linear resolution and reconstruct it on the GPU:
+
+```shell
+python render.py -m <model_path> --super_resolution_scale 4
+```
+
+The super-resolution path is inference-only and does not change training or rasterizer backward.
+Depth and opacity edge sensitivity can be tuned with `--sr_depth_threshold` and
+`--sr_opacity_threshold` (defaults: `0.10` and `0.30`). Target dimensions do not
+need to be divisible by the selected scale.
+
 This repository contains the official authors implementation associated with the paper "3D Gaussian Splatting for Real-Time Radiance Field Rendering", which can be found [here](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/). We further provide the reference images used to create the error metrics reported in the paper, as well as recently created, pre-trained models. 
 
 <a href="https://www.inria.fr/"><img height="100" src="assets/logo_inria.png"> </a>

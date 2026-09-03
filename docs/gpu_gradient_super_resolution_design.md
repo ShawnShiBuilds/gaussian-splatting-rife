@@ -219,6 +219,11 @@ y0 = floor(y), y1 = y0 + 1, v = y - y0
 图像边界 clamp 到最近低分辨率像素，并将越界方向的 tangent 设为 0，避免边界
 外推。该约定需与相机缩放和参考 bicubic 实现保持一致。
 
+目标尺寸不能被 `S` 整除时，LR 画布使用 `ceil(W/S) x ceil(H/S)`，得到略大的
+虚拟 HR 画布。上层对投影的 NDC x/y 分量施加 scale + offset，使目标像素中心在
+虚拟画布中心裁剪区内保持原投影位置，最后在 GPU tensor 上裁回目标 H/W；不能只
+向上取整再从左上角裁剪，否则会改变有效视场和投影中心。
+
 ### 5.2 Bicubic Hermite patch
 
 每个 HR 像素读取低分辨率 cell 四个角的：
@@ -271,8 +276,9 @@ alpha_edge = abs(opacity_i - opacity_ref) > tau_alpha
 归一化的表面逆深度。因此先在 kernel 寄存器中计算
 `q = weighted_inverse_depth / max(opacity, alpha_min)`，再执行上面的兼容性判断；
 不需要生成额外的全图 tensor。选择距离 HR 样本最近且有效的角作为 `ref`。
-建议初值：`alpha_min=1/255`、`tau_q=0.02`、
-`tau_alpha=0.15`，均为渲染参数而非训练参数。
+建议初值：`alpha_min=1/255`、`tau_q=0.10`、
+`tau_alpha=0.30`，均为渲染参数而非训练参数。较低阈值会把平滑的透明度和混合
+逆深度渐变误判为遮挡边界，使大范围区域退化到 fallback。
 
 - 四角兼容：使用完整 Hermite patch。
 - 检测到边界：只在与 `ref` 兼容的样本间做归一化 bilinear；无兼容邻居时采用
@@ -302,8 +308,9 @@ m1 *= scale
 ### 5.5 CUDA kernel 组织
 
 - 一个 thread 输出一个 HR pixel；block 建议从 `16 x 16` 开始 profile。
-- 一个 block 把所需 LR RGB/gradient/depth/opacity 及 1 像素 halo 搬入 shared
-  memory，复用 `S x S` 输出对应的低分辨率邻域。
+- 第一版直接通过只读缓存访问 LR RGB/gradient/depth/opacity，保持实现简单且减少
+  shared-memory occupancy 压力。若 Nsight 证明邻域读取受 DRAM 带宽限制，再加入
+  带 1 像素 halo 的 shared-memory tile。
 - RGB 与 gradient 以 planar tensor 接入，shared memory 中可重排为 `float4`/
   `half4`；第一版全部用 FP32 验证，再评估 FP16 输入、FP32 插值。
 - `S` 提供 2 和 4 的模板 specialization，避免内层动态除法和分支。
@@ -321,8 +328,8 @@ m1 *= scale
 ```text
 --super-resolution {off,hermite,bilinear}
 --super-resolution-scale {2,4}
---sr-depth-threshold 0.02
---sr-opacity-threshold 0.15
+--sr-depth-threshold 0.10
+--sr-opacity-threshold 0.30
 --sr-debug-aux
 ```
 
@@ -381,6 +388,32 @@ m1 *= scale
 - Nsight Compute 检查 raster gradient specialization 的 register、occupancy、DRAM
   throughput、spill，以及 Hermite kernel 的 shared-memory bank conflict。
 - `--super-resolution off` 的输出和性能与修改前保持一致。
+
+### 8.4 当前实现验证结果
+
+在 RTX 3080、PyTorch 2.6.0+cu124 上编译 CUDA 扩展后运行：
+
+```powershell
+$env:PYTHONPATH=(Resolve-Path 'submodules\diff-gaussian-rasterization').Path
+python -m unittest tests.test_gradient_super_resolution_reference `
+  tests.test_gradient_super_resolution_cuda -v
+```
+
+共 12 项测试通过，覆盖解析 compositing gradient、CUDA/reference 一致性、常量
+保持、深度边缘 fallback、原 forward 低分辨率结果一致性，以及完整 raster + SR
+路径和空场景。当前合成测试结果为：
+
+| 场景 | Bilinear PSNR | Hermite PSNR | 增益 |
+| --- | ---: | ---: | ---: |
+| 解析平滑信号，4x | 57.315 dB | 71.314 dB | +13.999 dB |
+| 解析多 Gaussian，4x | 59.037 dB | 71.364 dB | +12.327 dB |
+| CUDA raster 对原生 HR raster，4x | 49.315 dB | 50.626 dB | +1.311 dB |
+
+最后一项包含低分辨率 rasterizer 固有的 `0.3` pixel covariance，与原生 HR
+rasterizer 的低通尺度不同，因此它比连续解析场景更接近实际误差。小型四
+Gaussian 场景的 LR raster + Hermite 4x 测得约 `1.0-2.2 ms/frame`；该数值只用于
+确认 GPU 路径可计时，不作为真实场景吞吐结论。仓库内没有已训练场景，真实数据集
+的 PSNR/SSIM、显存峰值和 Nsight profiling 仍属于后续系统基准。
 
 ## 9. 实施顺序
 
