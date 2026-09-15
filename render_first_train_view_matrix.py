@@ -1,8 +1,7 @@
 """Render the first training camera for selected Gaussian-budget models.
 
-The output resolution is selected by Gaussian budget. Models are discovered from
-``run_manifest.json`` files below the result root and are rendered only when the
-requested point-cloud checkpoint exists.
+Models are discovered from ``run_manifest.json`` files below the result root and
+are rendered only when the requested point-cloud checkpoint exists.
 """
 
 from __future__ import annotations
@@ -31,9 +30,12 @@ except ImportError:
     _SEPARATE_SH_AVAILABLE = False
 
 
-DEFAULT_RESOLUTIONS = {
-    500_000: (960, 540),
-    5_000_000: (1920, 1080),
+SELECTED_BUDGETS = {
+    500_000,
+    1_000_000,
+    2_000_000,
+    5_000_000,
+    10_000_000,
 }
 
 
@@ -94,7 +96,7 @@ def _discover_models(result_root: Path, iteration: int) -> list[dict[str, Any]]:
             manifest = json.load(file)
 
         budget = int(manifest.get("gaussian_budget", -1))
-        if budget not in DEFAULT_RESOLUTIONS:
+        if budget not in SELECTED_BUDGETS:
             continue
 
         model_path = manifest_path.parent
@@ -118,7 +120,7 @@ def _discover_models(result_root: Path, iteration: int) -> list[dict[str, Any]]:
 
 def main() -> None:
     parser = ArgumentParser(
-        description="Render the first training view of 500K and 5M Gaussian models."
+        description="Render the first training view of selected Gaussian models."
     )
     parser.add_argument("result_root", type=Path)
     parser.add_argument("--iteration", type=int, default=30_000)
@@ -212,10 +214,7 @@ def main() -> None:
                 "result_root": str(result_root),
                 "iteration": args.iteration,
                 "count": len(records),
-                "budget_resolutions": {
-                    str(budget): {"width": size[0], "height": size[1]}
-                    for budget, size in DEFAULT_RESOLUTIONS.items()
-                },
+                "selected_budgets": sorted(SELECTED_BUDGETS),
                 "records": records,
             },
             file,

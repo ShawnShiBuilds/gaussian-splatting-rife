@@ -182,8 +182,10 @@ def main() -> None:
         reference_width = max(reference_width, int(item["width"]))
         reference_height = max(reference_height, int(item["height"]))
 
-    if len(records) != 2:
-        raise RuntimeError(f"Expected two selected renders, found {len(records)}")
+    records.sort(key=lambda record: record.gaussian_budget)
+
+    if not records:
+        raise RuntimeError(f"No renders found for image set {args.image_set}")
 
     camera_name = render_manifest["records"][0]["camera_image_name"]
     source_path = args.source_image
@@ -229,9 +231,7 @@ def main() -> None:
             _heatmap(amplified.squeeze(0)),
             args.output / f"{record.name}_amplified_error.png",
         )
-    _save_metrics_plot(
-        args.output / "comparison.png", gt, records, metrics
-    )
+    _save_metrics_plot(args.output / "comparison.png", gt, records, metrics)
     _save_summary(
         args.output / "summary.json",
         {
