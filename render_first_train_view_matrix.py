@@ -8,7 +8,6 @@ requested point-cloud checkpoint exists.
 from __future__ import annotations
 
 import json
-import math
 import os
 from argparse import ArgumentParser
 from pathlib import Path
@@ -38,14 +37,9 @@ DEFAULT_RESOLUTIONS = {
 }
 
 
-def _horizontal_fov(vertical_fov: float, width: int, height: int) -> float:
-    """Derive a square-pixel horizontal FOV for an exact output aspect ratio."""
-    return 2.0 * math.atan(math.tan(vertical_fov / 2.0) * width / height)
-
-
 def _load_first_train_camera(
-    arguments: dict[str, Any], width: int, height: int
-) -> Camera:
+    arguments: dict[str, Any]
+) -> tuple[Camera, tuple[int, int]]:
     source_path = arguments["source_path"]
     image_set = arguments.get("images", "images")
     depths = arguments.get("depths", "")
@@ -71,13 +65,14 @@ def _load_first_train_camera(
 
     info = scene_info.train_cameras[0]
     with Image.open(info.image_path) as source_image:
+        native_size = source_image.size
         image = source_image.convert("RGBA" if source_image.mode == "RGBA" else "RGB")
-        return Camera(
-            (width, height),
+        camera = Camera(
+            native_size,
             colmap_id=info.uid,
             R=info.R,
             T=info.T,
-            FoVx=_horizontal_fov(float(info.FovY), width, height),
+            FoVx=info.FovX,
             FoVy=info.FovY,
             depth_params=None,
             image=image,
@@ -89,6 +84,7 @@ def _load_first_train_camera(
             is_test_dataset=False,
             is_test_view=info.is_test,
         )
+    return camera, (int(camera.image_width), int(camera.image_height))
 
 
 def _discover_models(result_root: Path, iteration: int) -> list[dict[str, Any]]:
@@ -154,8 +150,9 @@ def main() -> None:
             manifest = model["manifest"]
             model_path = model["model_path"]
             budget = model["budget"]
-            width, height = DEFAULT_RESOLUTIONS[budget]
             relative_model = model_path.relative_to(result_root)
+            arguments = manifest["arguments"]
+            camera, (width, height) = _load_first_train_camera(arguments)
             output_path = output_root / relative_model / f"{width}x{height}.png"
             output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -163,8 +160,6 @@ def main() -> None:
                 f"[{index}/{len(models)}] {relative_model} -> "
                 f"{width}x{height}"
             )
-            arguments = manifest["arguments"]
-            camera = _load_first_train_camera(arguments, width, height)
             gaussians = GaussianModel(int(arguments.get("sh_degree", 3)))
             gaussians.load_ply(
                 str(model["point_cloud"]),
@@ -178,15 +173,17 @@ def main() -> None:
             background = torch.tensor(
                 background_color, dtype=torch.float32, device="cuda"
             )
-            rendering = render(
+            output = render(
                 camera,
                 gaussians,
                 pipeline,
                 background,
                 use_trained_exp=bool(arguments.get("train_test_exp", False)),
                 separate_sh=_SEPARATE_SH_AVAILABLE,
-            )["render"]
+            )
+            rendering = output["render"]
             torchvision.utils.save_image(rendering, output_path)
+            visible_gaussian_count = int((output["radii"] > 0).sum().item())
 
             records.append(
                 {
@@ -195,6 +192,7 @@ def main() -> None:
                     "training_status": manifest.get("status"),
                     "gaussian_budget": budget,
                     "gaussian_count": manifest.get("gaussian_count"),
+                    "visible_gaussian_count": visible_gaussian_count,
                     "training_image_set": arguments.get("images"),
                     "camera_index_in_train_list": 0,
                     "camera_image_name": camera.image_name,
