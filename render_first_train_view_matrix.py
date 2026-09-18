@@ -92,6 +92,13 @@ def _load_first_train_camera(
 def _discover_models(result_root: Path, iteration: int) -> list[dict[str, Any]]:
     models = []
     for manifest_path in sorted(result_root.rglob("run_manifest.json")):
+        relative_parts = manifest_path.relative_to(result_root).parts
+        if (
+            len(relative_parts) != 4
+            or relative_parts[1] not in {"images_2", "images_4"}
+            or not relative_parts[2].startswith("g")
+        ):
+            continue
         with manifest_path.open("r", encoding="utf-8") as file:
             manifest = json.load(file)
 
@@ -128,9 +135,14 @@ def main() -> None:
         "--output",
         type=Path,
         default=None,
-        help="Output root (default: <result_root>/first_train_view_renders).",
+        help="Output root (default: <result_root>/native_train_view_renders).",
     )
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Render even when an output image with matching dimensions exists.",
+    )
     pipeline_group = PipelineParams(parser)
     args = parser.parse_args()
 
@@ -139,7 +151,7 @@ def main() -> None:
     output_root = (
         args.output.resolve()
         if args.output is not None
-        else result_root / "first_train_view_renders"
+        else result_root / "native_train_view_renders"
     )
     models = _discover_models(result_root, args.iteration)
     if not models:
@@ -147,6 +159,7 @@ def main() -> None:
 
     pipeline = pipeline_group.extract(args)
     records = []
+    camera_cache: dict[tuple[str, str, str, bool, bool], Camera] = {}
     with torch.no_grad():
         for index, model in enumerate(models, start=1):
             manifest = model["manifest"]
@@ -154,9 +167,47 @@ def main() -> None:
             budget = model["budget"]
             relative_model = model_path.relative_to(result_root)
             arguments = manifest["arguments"]
-            camera, (width, height) = _load_first_train_camera(arguments)
+            cache_key = (
+                arguments["source_path"],
+                arguments.get("images", "images"),
+                arguments.get("depths", ""),
+                bool(arguments.get("eval", False)),
+                bool(arguments.get("train_test_exp", False)),
+            )
+            camera = camera_cache.get(cache_key)
+            if camera is None:
+                camera, (width, height) = _load_first_train_camera(arguments)
+                camera_cache[cache_key] = camera
+            else:
+                width = int(camera.image_width)
+                height = int(camera.image_height)
+
             output_path = output_root / relative_model / f"{width}x{height}.png"
             output_path.parent.mkdir(parents=True, exist_ok=True)
+
+            if output_path.is_file() and not args.overwrite:
+                with Image.open(output_path) as existing_image:
+                    if existing_image.size == (width, height):
+                        print(
+                            f"[{index}/{len(models)}] {relative_model} -> skipped"
+                        )
+                        records.append(
+                            {
+                                "model_path": str(model_path),
+                                "checkpoint": str(model["point_cloud"]),
+                                "training_status": manifest.get("status"),
+                                "gaussian_budget": budget,
+                                "gaussian_count": manifest.get("gaussian_count"),
+                                "visible_gaussian_count": None,
+                                "training_image_set": arguments.get("images"),
+                                "camera_index_in_train_list": 0,
+                                "camera_image_name": camera.image_name,
+                                "width": width,
+                                "height": height,
+                                "output": str(output_path),
+                            }
+                        )
+                        continue
 
             print(
                 f"[{index}/{len(models)}] {relative_model} -> "
@@ -203,7 +254,7 @@ def main() -> None:
                     "output": str(output_path),
                 }
             )
-            del rendering, background, gaussians, camera
+            del rendering, background, gaussians
             torch.cuda.empty_cache()
 
     output_root.mkdir(parents=True, exist_ok=True)
