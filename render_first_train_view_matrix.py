@@ -1,4 +1,4 @@
-"""Render the first training camera for selected Gaussian-budget models.
+﻿"""Render the first training camera for selected Gaussian-budget models.
 
 Models are discovered from ``run_manifest.json`` files below the result root and
 are rendered only when the requested point-cloud checkpoint exists.
@@ -37,13 +37,23 @@ SELECTED_BUDGETS = {
     5_000_000,
     10_000_000,
 }
+EVALUATION_IMAGE_SETS = ("images", "images_2", "images_4", "images_8", "images_16")
+
+
+def _available_evaluation_sets(source_path: str) -> tuple[str, ...]:
+    root = Path(source_path)
+    return tuple(
+        image_set
+        for image_set in EVALUATION_IMAGE_SETS
+        if (root / image_set).is_dir()
+    )
 
 
 def _load_first_train_camera(
-    arguments: dict[str, Any]
+    arguments: dict[str, Any], image_set_override: str | None = None
 ) -> tuple[Camera, tuple[int, int]]:
     source_path = arguments["source_path"]
-    image_set = arguments.get("images", "images")
+    image_set = image_set_override or arguments.get("images", "images")
     depths = arguments.get("depths", "")
     evaluate = bool(arguments.get("eval", False))
     train_test_exp = bool(arguments.get("train_test_exp", False))
@@ -125,9 +135,26 @@ def _discover_models(result_root: Path, iteration: int) -> list[dict[str, Any]]:
     return models
 
 
+def _load_previous_records(output_root: Path) -> dict[str, dict[str, Any]]:
+    manifest_path = output_root / "manifest.json"
+    if not manifest_path.is_file():
+        return {}
+
+    with manifest_path.open("r", encoding="utf-8") as file:
+        manifest = json.load(file)
+    records = {}
+    for item in manifest.get("records", []):
+        if item.get("evaluation_image_set") not in EVALUATION_IMAGE_SETS:
+            continue
+        if item.get("visible_gaussian_count") is None:
+            continue
+        records[str(Path(item["output"]).resolve())] = item
+    return records
+
+
 def main() -> None:
     parser = ArgumentParser(
-        description="Render the first training view of selected Gaussian models."
+        description="Render the first training view at every image-set resolution."
     )
     parser.add_argument("result_root", type=Path)
     parser.add_argument("--iteration", type=int, default=30_000)
@@ -158,7 +185,8 @@ def main() -> None:
         raise RuntimeError(f"No selected model checkpoints found below {result_root}")
 
     pipeline = pipeline_group.extract(args)
-    records = []
+    previous_records = _load_previous_records(output_root)
+    records: list[dict[str, Any]] = []
     camera_cache: dict[tuple[str, str, str, bool, bool], Camera] = {}
     with torch.no_grad():
         for index, model in enumerate(models, start=1):
@@ -167,52 +195,8 @@ def main() -> None:
             budget = model["budget"]
             relative_model = model_path.relative_to(result_root)
             arguments = manifest["arguments"]
-            cache_key = (
-                arguments["source_path"],
-                arguments.get("images", "images"),
-                arguments.get("depths", ""),
-                bool(arguments.get("eval", False)),
-                bool(arguments.get("train_test_exp", False)),
-            )
-            camera = camera_cache.get(cache_key)
-            if camera is None:
-                camera, (width, height) = _load_first_train_camera(arguments)
-                camera_cache[cache_key] = camera
-            else:
-                width = int(camera.image_width)
-                height = int(camera.image_height)
+            evaluation_sets = _available_evaluation_sets(arguments["source_path"])
 
-            output_path = output_root / relative_model / f"{width}x{height}.png"
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-
-            if output_path.is_file() and not args.overwrite:
-                with Image.open(output_path) as existing_image:
-                    if existing_image.size == (width, height):
-                        print(
-                            f"[{index}/{len(models)}] {relative_model} -> skipped"
-                        )
-                        records.append(
-                            {
-                                "model_path": str(model_path),
-                                "checkpoint": str(model["point_cloud"]),
-                                "training_status": manifest.get("status"),
-                                "gaussian_budget": budget,
-                                "gaussian_count": manifest.get("gaussian_count"),
-                                "visible_gaussian_count": None,
-                                "training_image_set": arguments.get("images"),
-                                "camera_index_in_train_list": 0,
-                                "camera_image_name": camera.image_name,
-                                "width": width,
-                                "height": height,
-                                "output": str(output_path),
-                            }
-                        )
-                        continue
-
-            print(
-                f"[{index}/{len(models)}] {relative_model} -> "
-                f"{width}x{height}"
-            )
             gaussians = GaussianModel(int(arguments.get("sh_degree", 3)))
             gaussians.load_ply(
                 str(model["point_cloud"]),
@@ -226,35 +210,85 @@ def main() -> None:
             background = torch.tensor(
                 background_color, dtype=torch.float32, device="cuda"
             )
-            output = render(
-                camera,
-                gaussians,
-                pipeline,
-                background,
-                use_trained_exp=bool(arguments.get("train_test_exp", False)),
-                separate_sh=_SEPARATE_SH_AVAILABLE,
-            )
-            rendering = output["render"]
-            torchvision.utils.save_image(rendering, output_path)
-            visible_gaussian_count = int((output["radii"] > 0).sum().item())
 
-            records.append(
-                {
-                    "model_path": str(model_path),
-                    "checkpoint": str(model["point_cloud"]),
-                    "training_status": manifest.get("status"),
-                    "gaussian_budget": budget,
-                    "gaussian_count": manifest.get("gaussian_count"),
-                    "visible_gaussian_count": visible_gaussian_count,
-                    "training_image_set": arguments.get("images"),
-                    "camera_index_in_train_list": 0,
-                    "camera_image_name": camera.image_name,
-                    "width": width,
-                    "height": height,
-                    "output": str(output_path),
-                }
-            )
-            del rendering, background, gaussians
+            for evaluation_image_set in evaluation_sets:
+                cache_key = (
+                    arguments["source_path"],
+                    evaluation_image_set,
+                    arguments.get("depths", ""),
+                    bool(arguments.get("eval", False)),
+                    bool(arguments.get("train_test_exp", False)),
+                )
+                camera = camera_cache.get(cache_key)
+                if camera is None:
+                    camera, (width, height) = _load_first_train_camera(
+                        arguments, evaluation_image_set
+                    )
+                    camera_cache[cache_key] = camera
+                else:
+                    width = int(camera.image_width)
+                    height = int(camera.image_height)
+
+                output_path = (
+                    output_root
+                    / relative_model
+                    / evaluation_image_set
+                    / f"{width}x{height}.png"
+                )
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+
+                if output_path.is_file() and not args.overwrite:
+                    with Image.open(output_path) as existing_image:
+                        if existing_image.size == (width, height):
+                            previous = previous_records.get(str(output_path))
+                            if previous is None:
+                                print(
+                                    f"[{index}/{len(models)}] {relative_model}/"
+                                    f"{evaluation_image_set} -> stale manifest, re-rendering"
+                                )
+                            else:
+                                print(
+                                    f"[{index}/{len(models)}] {relative_model}/"
+                                    f"{evaluation_image_set} -> skipped"
+                                )
+                                records.append(previous)
+                                continue
+
+                print(
+                    f"[{index}/{len(models)}] {relative_model}/"
+                    f"{evaluation_image_set} -> {width}x{height}"
+                )
+                output = render(
+                    camera,
+                    gaussians,
+                    pipeline,
+                    background,
+                    use_trained_exp=bool(arguments.get("train_test_exp", False)),
+                    separate_sh=_SEPARATE_SH_AVAILABLE,
+                )
+                rendering = output["render"]
+                torchvision.utils.save_image(rendering, output_path)
+                visible_gaussian_count = int((output["radii"] > 0).sum().item())
+                records.append(
+                    {
+                        "model_path": str(model_path),
+                        "checkpoint": str(model["point_cloud"]),
+                        "training_status": manifest.get("status"),
+                        "gaussian_budget": budget,
+                        "gaussian_count": manifest.get("gaussian_count"),
+                        "visible_gaussian_count": visible_gaussian_count,
+                        "training_image_set": arguments.get("images"),
+                        "evaluation_image_set": evaluation_image_set,
+                        "camera_index_in_train_list": 0,
+                        "camera_image_name": camera.image_name,
+                        "width": width,
+                        "height": height,
+                        "output": str(output_path),
+                    }
+                )
+                del rendering, output
+
+            del background, gaussians
             torch.cuda.empty_cache()
 
     output_root.mkdir(parents=True, exist_ok=True)
@@ -266,13 +300,13 @@ def main() -> None:
                 "iteration": args.iteration,
                 "count": len(records),
                 "selected_budgets": sorted(SELECTED_BUDGETS),
+                "evaluation_image_sets": list(EVALUATION_IMAGE_SETS),
                 "records": records,
             },
             file,
             indent=2,
         )
     print(f"Rendered {len(records)} images. Manifest: {summary_path}")
-
 
 if __name__ == "__main__":
     main()
