@@ -71,6 +71,8 @@ class PipelineParams(ParamGroup):
         self.debug = False
         self.antialiasing = False
         self.raster_filter_variance = 0.3
+        self.raster_alpha_threshold = 1.0 / 255.0
+        self.coverage_floor = False
         super().__init__(parser, "Pipeline Parameters")
 
 class OptimizationParams(ParamGroup):

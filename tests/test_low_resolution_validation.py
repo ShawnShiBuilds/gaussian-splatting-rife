@@ -88,12 +88,25 @@ class LowResolutionValidationTests(unittest.TestCase):
         pipeline = parameters.extract(args)
         self.assertEqual(pipeline.raster_filter_variance, 0.075)
 
-    def test_render_wires_filter_variance_and_antialiasing(self):
+    def test_render_wires_filter_variance_antialiasing_and_alpha_threshold(self):
         from gaussian_renderer import render
 
         source = inspect.getsource(render)
         self.assertIn("antialiasing=pipe.antialiasing", source)
         self.assertIn("filter_variance=pipe.raster_filter_variance", source)
+        self.assertIn("alpha_threshold=pipe.raster_alpha_threshold", source)
+        self.assertIn("coverage_floor=pipe.coverage_floor", source)
+
+    def test_pipeline_exposes_raster_alpha_threshold_and_coverage_floor(self):
+        parser = ArgumentParser()
+        parameters = PipelineParams(parser)
+        args = parser.parse_args([
+            "--raster_alpha_threshold", "0.0009765625",
+            "--coverage_floor",
+        ])
+        pipeline = parameters.extract(args)
+        self.assertAlmostEqual(pipeline.raster_alpha_threshold, 1.0 / 1024.0, places=12)
+        self.assertTrue(pipeline.coverage_floor)
 
 
 if __name__ == "__main__":
