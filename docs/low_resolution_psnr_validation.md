@@ -1,4 +1,4 @@
-﻿# 原始 3DGS 低分辨率 PSNR 验证方案
+# 原始 3DGS 低分辨率 PSNR 验证方案
 
 ## 1. 验证目标
 
@@ -213,11 +213,28 @@ h_var_low = h_var_high / r²
 
 ---
 
-### 4.4 opacity 是否补偿
+### 4.4 opacity 需要修正，但不是额外手写一层
 
-如果 1080p 参考图启用了 `antialiasing`，则 540p 修正渲染也应启用 `antialiasing`。
+opacity 需要随 covariance 的变化做能量归一化。当前 rasterizer 的 `antialiasing` 开关已经实现了这件事：
 
-原因：
+```text
+alpha_filtered =
+    alpha
+    * sqrt(
+        det(Sigma)
+        / det(Sigma + h_var * I)
+      )
+```
+
+在本验证中，如果 1080p 参考图启用了 `antialiasing`，则修正 540p 也应启用 `antialiasing`。
+
+由于：
+
+```text
+Sigma_1080 = 4 * Sigma_540
+```
+
+且：
 
 ```text
 det(Sigma_1080 + 0.3I)
@@ -239,32 +256,167 @@ sqrt(
 )
 ```
 
-两边 opacity 补偿公式等价。
+也就是说：
 
-如果 1080p 参考图未启用 `antialiasing`，则 540p 修正渲染也不应启用，保持两组实验一致。
+```text
+1080p antialiasing 的 opacity 补偿
+与
+540p 使用 h_var = 0.075 的 antialiasing 补偿
+是等价的
+```
+
+所以本方案不需要在 `antialiasing` 之外再额外手写一个 opacity 修正因子。
+
+如果 1080p 参考图未启用 `antialiasing`，则 540p 修正渲染也不应启用。此时两边都保持原始 opacity，只比较 covariance 变化。
 
 ---
 
-### 4.5 不额外加 1/12
+### 4.5 为什么本协议不额外加 1/12
 
-本实验不是“高分辨率渲染后 area downsample”。
+是否加 `1/12` 取决于参考目标是什么。
 
-比较方式是：
+#### 目标 A：本协议使用的参考
+
+本协议的比较对象是：
 
 ```text
-540p 渲染 → bilinear 上采样到 1080p
+1080p 点采样渲染图
 ```
 
-因此不需要额外加入：
+然后：
+
+```text
+540p 渲染图 → bilinear 上采样到 1080p
+```
+
+它不是：
+
+```text
+1080p 渲染图 → area downsample 到 540p
+```
+
+`1/12` 表示一个低分辨率像素的 box footprint 方差，用于模拟“对一个 540p 像素覆盖的面积求平均”。但本协议的 1080p 参考图本身没有做这种低分辨率面积平均。
+
+因此，在这个协议里不应把：
 
 ```text
 1/12
 ```
 
-只需要把 1080p 参考图已有的 `0.3` 滤波按坐标比例折算到 540p：
+再加到 540p covariance 上。否则会把两件事叠加：
+
+1. 1080p 参考图已有的 `0.3` 像素滤波。
+2. 本协议并不存在的 540p 面积平均。
+
+这会导致修正后的 540p 过糊。
+
+#### bilinear 上采样本身也有模糊
+
+需要注意，bilinear 插值不是无模糊操作。它的 tent kernel 在 540p 坐标下每轴方差约为：
 
 ```text
-0.3 / r²
+Var_bilinear ≈ 1/6
+```
+
+如果只按二阶矩匹配 1080p 点采样参考，理论上需要：
+
+```text
+h_var_540 =
+    0.3 / r² - 1/6
+```
+
+对于 `r = 2`：
+
+```text
+h_var_540 =
+    0.075 - 0.1667
+    =
+    -0.0917
+```
+
+这是负数，无法用正定协方差实现。
+
+因此：
+
+- 一次 540p Gaussian 渲染 + bilinear 上采样，不可能严格等价于 1080p 点采样渲染。
+- 本方案中的 `h_var_540 = 0.075` 是让 540p 渲染自身的 Gaussian covariance 对齐 1080p 参考图在 540p 坐标下的 covariance。
+- bilinear 带来的额外模糊视为 PSNR 协议的一部分，不再重复建模。
+
+---
+
+### 4.6 如果目标是 area downsample，则应加 1/12
+
+如果参考目标改成：
+
+```text
+1080p 渲染 → area downsample → 540p
+```
+
+那么就应该加入低分辨率像素 box footprint：
+
+```text
+F_box = (1/12) * I
+```
+
+此时 540p 的目标 covariance 为：
+
+```text
+Sigma_540_area =
+    Sigma_540
+    + (0.3 / r²) * I
+    + (1/12) * I
+```
+
+对于 1080p 到 540p：
+
+```text
+Sigma_540_area =
+    Sigma_540
+    + 0.075 * I
+    + 0.0833 * I
+    =
+    Sigma_540
+    + 0.1583 * I
+```
+
+opacity 也需要根据 1080p 参考是否启用 `antialiasing` 选择公式。
+
+如果 1080p 参考启用了 `antialiasing`：
+
+```text
+alpha_540_area =
+    alpha
+    * sqrt(
+        det(Sigma_540)
+        / det(Sigma_540 + 0.1583 * I)
+      )
+```
+
+如果 1080p 参考未启用 `antialiasing`：
+
+```text
+alpha_540_area =
+    alpha
+    * sqrt(
+        det(Sigma_540 + 0.075 * I)
+        / det(Sigma_540 + 0.1583 * I)
+      )
+```
+
+原因是：
+
+- 高分辨率端已经把 covariance 从 `Sigma_1080` 变成 `Sigma_1080 + 0.3I`。
+- area downsample 又加入低分辨率像素 box。
+- opacity 必须按最终 covariance 的行列式比例补偿，才能保持 Gaussian 投影能量。
+
+因此，结论是：
+
+```text
+比较 1080p 点采样参考 + bilinear 上采样：
+    不加 1/12
+
+比较 1080p 渲染后 area downsample：
+    需要 1/12
 ```
 
 ---
