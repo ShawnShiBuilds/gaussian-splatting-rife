@@ -584,7 +584,7 @@ float2 d = { xy.x - pixf.x, xy.y - pixf.y };
 
 - 每个 Gaussian 在 1080p 中的 radius。
 - 每个 Gaussian 在 540p 中的 radius。
-- 540p 中 radius 为 0 的 Gaussian 数量。
+- 540p 中没有任何像素贡献的 Gaussian 数量。
 - 540p 中被 tile 覆盖但 alpha 低于 `1/255` 的数量。
 - 1080p 有贡献而 540p 无贡献的 Gaussian 数量。
 
@@ -616,6 +616,9 @@ float2 d = { xy.x - pixf.x, xy.y - pixf.y };
 
 5. **报告 Gaussian 丢失统计**
    在 PSNR 之外检查是否因为离散采样丢失了贡献。
+
+---
+
 
 ## 6. PSNR 比较流程
 
