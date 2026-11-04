@@ -45,7 +45,9 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
         sh_degree=pc.active_sh_degree,
         campos=viewpoint_camera.camera_center,
         prefiltered=False,
-        debug=pipe.debug
+        debug=pipe.debug,
+        antialiasing=pipe.antialiasing,
+        filter_variance=pipe.raster_filter_variance,
     )
 
     rasterizer = GaussianRasterizer(raster_settings=raster_settings)
@@ -166,6 +168,7 @@ def render(viewpoint_camera, pc : GaussianModel, pipe, bg_color : torch.Tensor, 
             "opacity_culled_in_frustum": int((frustum_mask & ~opacity_mask).sum().item()),
         },
         "opacity_cull_threshold": cull_threshold,
+        "raster_filter_variance": pipe.raster_filter_variance,
         "uses_opacity_sh": pc.uses_opacity_sh,
         }
     
