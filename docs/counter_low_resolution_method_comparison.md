@@ -246,7 +246,58 @@ output/low_resolution_method_comparison/counter_images2_30k/
 
 ---
 
-## 4. 建议审核顺序
+## 4. Bilinear 1080p 统一对比目录
+
+所有 540p 方法结果都已使用同一 bilinear 上采样到 1080p：
+
+```text
+output/low_resolution_method_comparison/counter_images2_30k/bilinear_1080p_methods
+```
+
+目录结构：
+
+```text
+bilinear_1080p_methods/
+  direct_h0.300_alpha1_255/
+  corrected_h0.075_alpha1_255/
+  corrected_h0.075_alpha1_1024/
+  coverage_floor_h0.075_alpha1_1024/
+  internal_2x2_h0.300/
+  comparison_sheets/
+```
+
+每个方法目录下都是对应视角的 1080p 图像：
+
+```text
+00000.png
+00001.png
+00002.png
+00003.png
+```
+
+`comparison_sheets/` 中每张图包含：
+
+```text
+上排：
+    reference_1080
+    bilinear_direct_h0.300_alpha1_255
+    bilinear_corrected_h0.075_alpha1_255
+
+下排：
+    bilinear_corrected_h0.075_alpha1_1024
+    bilinear_coverage_floor_h0.075_alpha1_1024
+    bilinear_internal_2x2_h0.300
+```
+
+Bilinear 参数：
+
+```text
+align_corners = False
+```
+
+---
+
+## 5. 建议审核顺序
 
 1. 先查看 `comparison_sheets/00000.png`。
 2. 对比上排三项，确认修正后的清晰度变化。
