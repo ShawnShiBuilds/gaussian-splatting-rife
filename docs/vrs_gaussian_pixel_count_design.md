@@ -1554,3 +1554,113 @@ scheme           = both
 - 质量守卫触发后，`interior` 回退到 `1x1`，最终 PSNR 达到数值上限；
 - raw 结果保留用于展示理论像素收益，final 结果用于满足质量约束；
 - 这说明逐像素方案的理论收益更高，但在真实场景的重叠合成中更容易引入可见误差。
+
+---
+
+## 14. 基于长短轴/opacity/color 的单高斯统一 VRS 公式
+
+### 14.1 公式
+
+对高斯 `g`，从 `conic_opacity` 可以直接得到 2D 逆协方差 `Q`：
+
+```text
+Q = (qxx, qxy, qyy)
+```
+
+对应协方差：
+
+```text
+Sigma_xx = qyy / det(Q)
+Sigma_yy = qxx / det(Q)
+det(Q)   = qxx * qyy - qxy^2
+```
+
+屏幕方向标准差：
+
+```text
+sigma_x = sqrt(Sigma_xx)
+sigma_y = sqrt(Sigma_yy)
+```
+
+color 权重：
+
+```text
+w_c = clamp(||c - c_ref||_1 / 3, 0, 1)
+```
+
+最大可见变化：
+
+```text
+M_x = w_c * o * exp(-0.5) / sigma_x
+M_y = w_c * o * exp(-0.5) / sigma_y
+```
+
+理想采样间隔：
+
+```text
+s_x = epsilon / M_x
+s_y = epsilon / M_y
+```
+
+档位：
+
+```text
+r_i = 1    if s_i < 2
+r_i = 2    if 2 <= s_i < 4
+r_i = 4    if s_i >= 4
+```
+
+最终：
+
+```text
+R_g = (r_x, r_y)
+```
+
+### 14.2 代码参数
+
+`vrs_rate_benchmark.py` 新增：
+
+```text
+--rate_formula gradient | formula
+```
+
+- `gradient`：使用实测最大逐像素变化；
+- `formula`：使用上述基于长短轴、opacity、color 的闭式公式。
+
+### 14.3 Garden 阈值测试
+
+模型：
+
+```text
+D:/AIProject/paper/gaussian-splatting/output/garden_images2_30k
+```
+
+配置：
+
+```text
+view             = 92
+iteration        = 30000
+scheme           = uniform
+rate_formula     = formula
+vrs_alpha_limit  = 1.0
+min_psnr         = 0
+```
+
+结果：
+
+| epsilon | saving | PSNR |
+|---|---:|---:|
+| `0.010000` | `31.8447%` | `34.448 dB` |
+| `0.005000` | `20.4138%` | `35.746 dB` |
+| `0.002000` | `10.9678%` | `37.225 dB` |
+| `0.001000` | `7.4739%` | `38.067 dB` |
+| `0.000300` | `4.1441%` | `39.159 dB` |
+| `0.000100` | `2.3499%` | `39.740 dB` |
+| `0.000050` | `1.7632%` | `39.973 dB` |
+| `0.000030` | `1.4599%` | `40.070 dB` |
+
+结论：
+
+- 使用该公式时，`epsilon = 0.00003` 是 Garden 场景中 `PSNR > 40 dB` 的可用阈值；
+- 对应理论像素节省约为 `1.46%`；
+- 若需要更高节省率，可以在公式档位基础上叠加质量守卫，再由 `min_psnr` 控制最终质量。

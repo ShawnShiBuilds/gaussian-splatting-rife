@@ -69,6 +69,10 @@ def parse_args():
     parser.add_argument("--alpha_threshold", type=float, default=ALPHA_THRESHOLD)
     parser.add_argument("--vrs_alpha_limit", type=float, default=1.0)
     parser.add_argument("--min_psnr", type=float, default=40.0)
+    parser.add_argument(
+        "--rate_formula", choices=("gradient", "formula"), default="gradient",
+        help="gradient uses measured max pixel change; formula uses axis/opacity/color formula.",
+    )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--save_views", type=int, default=3)
@@ -415,6 +419,40 @@ def count_vrs_blocks(point_ids, rates_x, rates_y, alpha, support, sample_count):
         sample_count.scatter_add_(0, ids, counts)
 
 
+def quantize_sample_interval(interval):
+    rate = torch.ones_like(interval, dtype=torch.int64)
+    rate[interval >= 4.0] = 4
+    rate[(interval >= 2.0) & (interval < 4.0)] = 2
+    return rate
+
+
+def formula_uniform_rates(conic_opacity, colors, epsilon):
+    """Select per-Gaussian VRS from sigma_x/y, opacity and color."""
+    qxx = conic_opacity[:, 0]
+    qxy = conic_opacity[:, 1]
+    qyy = conic_opacity[:, 2]
+    opacity = conic_opacity[:, 3]
+    det = qxx * qyy - qxy.square()
+    det = det.clamp_min(1.0e-20)
+
+    sigma_x = torch.sqrt((qyy / det).clamp_min(1.0e-20))
+    sigma_y = torch.sqrt((qxx / det).clamp_min(1.0e-20))
+
+    color_weight = (colors.abs().sum(dim=1) / 3.0).clamp(0.0, 1.0)
+    base = color_weight * opacity * math.exp(-0.5)
+
+    max_x = base / sigma_x
+    max_y = base / sigma_y
+
+    interval_x = epsilon / max_x.clamp_min(1.0e-20)
+    interval_y = epsilon / max_y.clamp_min(1.0e-20)
+
+    rate_x = quantize_sample_interval(interval_x)
+    rate_y = quantize_sample_interval(interval_y)
+    rate_x, rate_y = normalize_rate_pair(rate_x, rate_y)
+    return rate_x, rate_y
+
+
 def exclusive_cumprod(values, dim=0):
     inclusive = torch.cumprod(values, dim=dim)
     return torch.cat((torch.ones_like(inclusive[:1]), inclusive[:-1]), dim=dim)
@@ -643,7 +681,7 @@ def _scheme_rows(
 def run_view(
     rasterized, colors, width, height, background, epsilon, alpha_threshold,
     device, schemes=("uniform", "interior"), vrs_alpha_limit=1.0,
-    min_psnr=40.0,
+    min_psnr=40.0, rate_formula="gradient",
 ):
     point_count = colors.shape[0]
     full_count = torch.zeros(point_count, dtype=torch.int64, device=device)
@@ -671,9 +709,14 @@ def run_view(
             vrs_alpha_limit,
         )
 
-    uniform_rate_x = change_rate(max_x, epsilon)
-    uniform_rate_y = change_rate(max_y, epsilon)
-    uniform_rate_x, uniform_rate_y = normalize_rate_pair(uniform_rate_x, uniform_rate_y)
+    if rate_formula == "formula":
+        uniform_rate_x, uniform_rate_y = formula_uniform_rates(
+            rasterized.conic_opacity, colors, epsilon
+        )
+    else:
+        uniform_rate_x = change_rate(max_x, epsilon)
+        uniform_rate_y = change_rate(max_y, epsilon)
+        uniform_rate_x, uniform_rate_y = normalize_rate_pair(uniform_rate_x, uniform_rate_y)
     uniform_rate_x[full_count == 0] = 1
     uniform_rate_y[full_count == 0] = 1
     high_alpha = max_alpha > vrs_alpha_limit
@@ -810,7 +853,7 @@ def run_view(
         "vrs_images": vrs_images,
     }
 
-def synthetic_single_gaussian(device, epsilon, size=128):
+def synthetic_single_gaussian(device, epsilon, size=128, schemes=("uniform", "interior")):
     width = height = size
     fov = math.radians(60.0)
     tan_fov = math.tan(fov / 2.0)
@@ -830,7 +873,8 @@ def synthetic_single_gaussian(device, epsilon, size=128):
         camera_position, width, height, tan_fov, tan_fov, background, device,
     )
     return run_view(
-        rasterized, colors, width, height, background, epsilon, ALPHA_THRESHOLD, device
+        rasterized, colors, width, height, background, epsilon, ALPHA_THRESHOLD, device,
+        schemes=schemes,
     )
 
 
@@ -861,7 +905,10 @@ def main():
     if args.single_gaussian:
         output = args.output or Path("benchmark_outputs/vrs_single_gaussian")
         output.mkdir(parents=True, exist_ok=True)
-        result = synthetic_single_gaussian(device, args.single_epsilon, args.single_size)
+        result = synthetic_single_gaussian(
+            device, args.single_epsilon, args.single_size,
+            schemes=schemes_from_argument(args.scheme),
+        )
         schemes = tuple(result["schemes"])
         all_rows = [row for scheme in schemes for row in result["rows"][scheme]]
         write_csv(output / "per_gaussian.csv", all_rows)
@@ -937,6 +984,7 @@ def main():
                     epsilon, args.alpha_threshold, device, schemes=schemes,
                     vrs_alpha_limit=args.vrs_alpha_limit,
                     min_psnr=args.min_psnr,
+                    rate_formula=args.rate_formula,
                 )
                 common = {
                     key: value for key, value in result.items()
@@ -985,6 +1033,7 @@ def main():
         "alpha_threshold": args.alpha_threshold,
         "vrs_alpha_limit": args.vrs_alpha_limit,
         "min_psnr": args.min_psnr,
+        "rate_formula": args.rate_formula,
         "device": torch.cuda.get_device_name(),
         "pytorch": torch.__version__,
         "views": view_rows,

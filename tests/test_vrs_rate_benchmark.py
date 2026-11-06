@@ -30,3 +30,19 @@ def test_single_gaussian_vrs_benchmark_matches_golden_and_saves_pixels():
     uniform_row = result["rows"]["uniform"][0]
     assert (uniform_row["R_x"], uniform_row["R_y"]) in vrs.RATE_TO_INDEX
     assert uniform_row["pixel_saving"] > 0.5
+
+def test_formula_uniform_rates_uses_axes_opacity_color():
+    # sigma_x = 10, sigma_y = 5, opacity = 0.8, color = 1
+    conic = torch.tensor(
+        [[0.01, 0.0, 0.04, 0.8]],
+        dtype=torch.float32,
+    )
+    colors = torch.tensor([[1.0, 1.0, 1.0]], dtype=torch.float32)
+
+    rx, ry = vrs.formula_uniform_rates(conic, colors, epsilon=0.2)
+    assert int(rx.item()) == 4
+    assert int(ry.item()) == 2
+
+    rx, ry = vrs.formula_uniform_rates(conic, colors, epsilon=0.01)
+    assert int(rx.item()) == 1
+    assert int(ry.item()) == 1
