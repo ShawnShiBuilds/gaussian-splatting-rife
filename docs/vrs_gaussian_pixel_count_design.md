@@ -1,4 +1,4 @@
-﻿# 3DGS 逐高斯 VRS 档位选择与理论像素数量评测设计
+﻿# 3DGS 逐高斯 VRS 档位选择、像素统计与实际场景测试设计
 
 ## 1. 目标与范围
 
@@ -22,7 +22,7 @@
 - **理论像素数量统计**：估计每个高斯在不同 VRS 档位下的等效 shading sample 数。
 - **离线模拟出图与质量评测**：在不修改正式 rasterizer 的前提下，模拟逐高斯 VRS 对最终图像的影响，并与 `1x1` golden 图比较。
 
-本文不声称理论像素数量直接等于真实 GPU 加速比。
+本文不是纯理论推导：第 10 节给出基于当前代码库的实际 rasterizer debug buffer、真实场景、真实相机排序和实际出图 PSNR/SSIM 的落地测试方法。本文不声称理论像素数量直接等于真实 GPU 加速比。
 
 ---
 
@@ -628,45 +628,510 @@ pixel_saving
 
 ---
 
-## 10. 实现流程
+## 10. 代码落地与实际场景测试设计
 
-伪代码：
+本节将前述指标落到当前 3DGS 代码库中，形成可运行的测试方法。原则是：
+
+- 不修改训练流程；
+- 不修改正式 rasterizer 的正确性；
+- 不依赖人工构造的理想高斯；
+- 使用已训练模型、真实相机和真实 3DGS 排序结果；
+- 在 Python 中解析 debug buffers 并模拟逐高斯 VRS；
+- 用实际渲染出的 golden 图计算 PSNR/SSIM。
+
+### 10.1 新增脚本
+
+新增：
 
 ```text
-for each scene:
-    load Gaussian model
-
-    for each view:
-        render golden image with 1x1
-
-        for each Gaussian g:
-            project mean and covariance
-            compute P_g
-            compute alpha_g(p)
-            get T_g(p) from golden pass
-            compute F_g(p) = T_g * alpha_g * c_g
-
-            for each p in P_g:
-                compute Delta_x F_g(p)
-                compute Delta_y F_g(p)
-
-            M_x = max Delta_x
-            M_y = max Delta_y
-
-            choose R_g from M_x, M_y and epsilon
-
-            accumulate pixel count statistics
-
-        simulate VRS rendering using R_g for each Gaussian
-
-        compute PSNR(I_vrs, I_golden)
-        compute SSIM(I_vrs, I_golden)
-
-    aggregate per-view results
+vrs_rate_benchmark.py
 ```
 
----
+脚本依赖当前仓库已有能力：
 
+```python
+from arguments import ModelParams, PipelineParams, get_combined_args
+from scene import Scene
+from gaussian_renderer import GaussianModel
+from diff_gaussian_rasterization import _C
+from utils.loss_utils import ssim
+```
+
+同时复用或迁移 `analyze_gaussian_pixel_coverage.py` 中已经验证过的内部 buffer 解析函数：
+
+```python
+parse_geometry_buffer()
+parse_image_ranges()
+parse_sorted_point_list()
+```
+
+这些函数已经能从 `_C.rasterize_gaussians(..., debug=True)` 返回的 `geomBuffer`、`binningBuffer`、`imgBuffer` 中提取：
+
+```text
+radii
+means_2d
+conic_opacity
+tiles_touched
+tile ranges
+sorted point list
+```
+
+因此无需先修改 CUDA 代码即可完成第一版实际测试。
+
+### 10.2 实际数据集与模型
+
+默认测试 Mip-NeRF 360 七个已训练场景：
+
+```text
+bicycle_images2_30k
+bonsai_images2_30k
+counter_images2_30k
+garden_images2_30k
+kitchen_images2_30k
+room_images2_30k
+stump_images2_30k
+```
+
+约定：
+
+```text
+iteration     = 30000
+resolution    = images_2
+antialiasing  = disabled, 与当前训练配置保持一致
+device        = cuda:0
+```
+
+相机选择规则：
+
+```python
+if scene.test_cameras:
+    cameras = scene.getTestCameras()
+else:
+    cameras = scene.getTrainCameras()
+```
+
+如果模型保存的 `cfg_args` 中 `eval=False`，则使用 train cameras，并在报告中明确记录 `split=train`。
+
+推荐分三阶段执行：
+
+| 阶段 | 场景 | 视图数 | 目的 |
+|---|---|---:|---|
+| smoke | `bicycle` | 1 | 验证 buffer、排序、合成和 golden 一致性 |
+| development | `bicycle`, `garden`, `room` | 5 | 调试性能和统计分布 |
+| full | 七个场景 | 20 或全部 test views | 出最终对比表 |
+
+### 10.3 模型加载
+
+使用与 `benchmark_super_resolution.py` 相同的加载方式：
+
+```python
+dataset.data_device = "cpu"
+
+with torch.inference_mode():
+    gaussians = GaussianModel(dataset.sh_degree)
+    scene = Scene(
+        dataset,
+        gaussians,
+        load_iteration=iteration,
+        shuffle=False,
+    )
+```
+
+相机均匀采样复用现有逻辑：
+
+```python
+def evenly_spaced_indices(total, count):
+    if count <= 0 or count >= total:
+        return list(range(total))
+    if count == 1:
+        return [total // 2]
+    return [round(i * (total - 1) / (count - 1)) for i in range(count)]
+```
+
+### 10.4 获取真实 rasterizer 中间数据
+
+第一版直接调用底层接口，而不是只调用 `gaussian_renderer.render()`：
+
+```python
+result = _C.rasterize_gaussians(
+    background,
+    means3D,
+    colors_precomp,
+    opacities,
+    scales,
+    rotations,
+    scale_modifier,
+    cov3D_precomp,
+    viewmatrix,
+    projmatrix,
+    tanfovx,
+    tanfovy,
+    image_height,
+    image_width,
+    sh,
+    sh_degree,
+    camera_position,
+    prefiltered,
+    antialiasing,
+    debug=True,
+)
+```
+
+返回值包含：
+
+```text
+num_rendered
+color
+radii
+geomBuffer
+binningBuffer
+imgBuffer
+invdepths
+```
+
+`color` 即当前视图的 `1x1` golden 图。解析内部 buffer 后可以得到真实 tile binning 和深度排序结果：
+
+```python
+geometry = parse_geometry_buffer(geom_buffer, gaussian_count)
+ranges = parse_image_ranges(img_buffer, pixel_count, tile_count)
+point_ids = parse_sorted_point_list(binning_buffer, num_rendered)
+```
+
+其中：
+
+```text
+ranges[tile_id] = [start, stop)
+point_ids[start:stop] = 当前 tile 内按深度排序的高斯 ID
+```
+
+这保证测试使用的是真实 3DGS tile 分配、真实高斯顺序和真实投影参数，而不是纯理论重建。
+
+### 10.5 颜色处理
+
+档位选择和质量模拟都必须使用真实视角相关颜色。推荐在 Python 中预计算 `colors_precomp`：
+
+```python
+direction = pc.get_xyz - camera.camera_center
+direction = direction / direction.norm(dim=1, keepdim=True)
+sh_view = pc.get_features.transpose(1, 2).view(
+    -1, 3, (pc.max_sh_degree + 1) ** 2
+)
+rgb = eval_sh(pc.active_sh_degree, sh_view, direction)
+colors_precomp = torch.clamp_min(rgb + 0.5, 0.0)
+```
+
+这样 `_C.rasterize_gaussians` 的 golden 图和后续 Python 合成都使用同一套颜色，避免颜色来源不一致。
+
+### 10.6 单个 tile 的真实合成流程
+
+3DGS 的 tile 大小为：
+
+```text
+BLOCK_X = 16
+BLOCK_Y = 16
+```
+
+对每个 tile：
+
+1. 从 `ranges` 取出该 tile 的高斯序列；
+2. 初始化：
+
+```python
+transmittance = torch.ones(tile_height, tile_width)
+color = torch.zeros(3, tile_height, tile_width)
+```
+
+3. 按排序处理每个高斯；
+4. 用 `means_2d` 和 `conic_opacity` 计算真实 alpha：
+
+```python
+dx = pixel_x - mean_x
+dy = pixel_y - mean_y
+
+power = -0.5 * (conic_xx * dx^2 + conic_yy * dy^2)
+          - conic_xy * dx * dy
+
+alpha = opacity_eff * exp(power)
+```
+
+5. 计算当前高斯的可见贡献：
+
+```python
+F = transmittance * alpha * rgb_g
+```
+
+6. 对 `F` 计算相邻像素差：
+
+```python
+delta_x = F[:, :, 1:] - F[:, :, :-1]
+delta_y = F[:, 1:, :] - F[:, :-1, :]
+```
+
+7. 把边缘差异同时归到两个相邻像素，更新该高斯的：
+
+```text
+M_x
+M_y
+M
+```
+
+8. 用原始 alpha 更新 golden 合成：
+
+```python
+color += transmittance * alpha * rgb_g
+transmittance *= 1 - alpha
+```
+
+9. 记录该高斯在本 tile 的覆盖像素和 VRS block。
+
+由于 `ranges` 已经是真实 rasterizer 的结果，此流程得到的 `T_g(p)` 来自实际遮挡顺序，而不是假设 `T=1`。
+
+### 10.7 VRS alpha 重建
+
+第一版采用 block 均值规则。对高斯 `g` 的 alpha 矩阵：
+
+```python
+alpha_vrs = torch.nn.functional.avg_pool2d(
+    alpha.unsqueeze(0),
+    kernel_size=(r_y, r_x),
+)
+alpha_vrs = torch.nn.functional.interpolate(
+    alpha_vrs,
+    scale_factor=(r_y, r_x),
+    mode="nearest",
+).squeeze(0)
+```
+
+因为 `r_x, r_y in {1, 2, 4}`，且 tile 尺寸为 `16x16`，所以 VRS block 在 tile 内天然对齐。
+
+可选第二档规则为中心采样：
+
+```python
+alpha_vrs = alpha[:, ::r_y, ::r_x]
+alpha_vrs = torch.nn.functional.interpolate(
+    alpha_vrs.unsqueeze(0),
+    scale_factor=(r_y, r_x),
+    mode="nearest",
+).squeeze(0)
+```
+
+主结果使用 block 均值，中心采样只作为误差下界。
+
+### 10.8 两遍 tile 合成
+
+实际测试对每个视图执行两遍：
+
+#### Pass 1：golden pass
+
+目的：
+
+- 生成 `I_golden`；
+- 获取每个高斯的真实 `T_g(p)`；
+- 计算每个高斯的 `M_x`、`M_y`、`M`；
+- 统计全分辨率覆盖像素；
+- 选择每个高斯的 `R_g`。
+
+#### Pass 2：VRS pass
+
+使用 Pass 1 得到的 `R_g`，重新按同一 tile 和同一排序合成：
+
+```python
+color_vrs = 0
+transmittance_vrs = 1
+
+for gaussian_id in tile_point_ids:
+    alpha = compute_full_alpha(gaussian_id)
+    alpha_vrs = reconstruct_alpha(alpha, R_gaussian_id)
+
+    color_vrs += transmittance_vrs * alpha_vrs * rgb_g
+    transmittance_vrs *= 1 - alpha_vrs
+
+image_vrs = color_vrs + transmittance_vrs * background
+```
+
+两遍都使用真实排序和真实遮挡。Pass 2 中 alpha 重建会改变后续 `T(p)`，这是刻意保留的，因为真实 VRS 渲染也会改变后续合成结果。
+
+### 10.9 实际像素数量统计
+
+理论部分不能只用：
+
+```text
+N_vrs = N_full / (r_x * r_y)
+```
+
+实际测试应统计屏幕对齐 VRS block：
+
+```text
+B_g = { block B : exists p in B, alpha_g(p) >= alpha_threshold }
+N_full_actual(g) = |support(P_g)|
+N_vrs_actual(g)  = |B_g|
+```
+
+推荐：
+
+```text
+alpha_threshold = 1 / 255
+```
+
+统计时需要注意：
+
+- 同一个高斯可能覆盖多个 16x16 tile；
+- `N_vrs_actual(g)` 必须去重 block；
+- 不要把多个 tile 的重复 block 直接相加；
+- 图像边缘要按实际像素裁剪；
+- `N_vrs_actual` 可以大于 `N_full / (r_x * r_y)`，这是正常现象，表示不规则覆盖和 block 对齐带来的损耗。
+
+最终报告同时输出：
+
+```text
+analytic_pixel_count
+actual_full_pixel_count
+actual_vrs_block_count
+actual_pixel_saving
+```
+
+### 10.10 PSNR/SSIM 计算
+
+复用 `benchmark_super_resolution.py` 的指标实现：
+
+```python
+def image_metrics(image, reference):
+    image = image.clamp(0.0, 1.0)
+    reference = reference.clamp(0.0, 1.0)
+
+    mse = torch.mean((image - reference) ** 2)
+    psnr = -10.0 * torch.log10(mse.clamp_min(1.0e-12))
+    similarity = ssim(image.unsqueeze(0), reference.unsqueeze(0))
+
+    return {
+        "psnr": psnr.item(),
+        "ssim": similarity.item(),
+    }
+```
+
+primary reference：
+
+```text
+I_golden = _C.rasterize_gaussians(..., rate = 1x1).color
+```
+
+可选 secondary reference：
+
+```text
+I_gt = camera.original_image
+```
+
+报告中必须区分：
+
+```text
+vs_golden = 主要指标，衡量 VRS 引入的退化
+vs_gt     = 附加指标，衡量相对真实图像的总误差
+```
+
+### 10.11 命令行设计
+
+建议新增参数：
+
+```text
+-m, --model_path             已训练模型目录
+--iteration                 默认 30000
+--num_views                 默认 20，0 表示全部
+--split                     auto/test/train，默认 auto
+--strategy                  adaptive/fixed_2x2/fixed_4x4/axis_only/opacity_only
+--epsilon                   可重复传入，默认 0.01
+--alpha_rule                mean/center，默认 mean
+--alpha_threshold           默认 1/255
+--save_views                默认 3
+--output                    默认 model_path/vrs_rate_benchmark
+--assert_golden             强制检查 1x1 与 golden 一致
+```
+
+smoke 测试：
+
+```powershell
+python vrs_rate_benchmark.py `
+  -m output/bicycle_images2_30k `
+  --iteration 30000 `
+  --num_views 1 `
+  --strategy adaptive `
+  --epsilon 0.01 `
+  --save_views 1 `
+  --assert_golden
+```
+
+完整七场景测试：
+
+```powershell
+python vrs_rate_benchmark.py `
+  -m output/bicycle_images2_30k `
+  --num_views 20 `
+  --epsilon 0.004 0.008 0.016 `
+  --output benchmark_outputs/vrs_rate_bicycle
+```
+
+对七个模型分别运行，或后续增加 `--models` 批量模式。
+
+### 10.12 输出目录
+
+```text
+benchmark_outputs/vrs_rate_<scene>/
+    results.json
+    summary.csv
+    per_view.csv
+    per_gaussian.csv
+    rate_histogram.csv
+    previews/
+```
+
+`results.json` 记录运行环境：
+
+```text
+model_path
+source_path
+iteration
+split
+num_available_views
+sampled_indices
+epsilon list
+alpha_rule
+alpha_threshold
+device
+pytorch_version
+rasterizer_antialiasing
+```
+
+### 10.13 验收标准
+
+第一阶段必须通过：
+
+1. `I_golden` 与 `gaussian_renderer.render()` 的输出一致，PSNR 至少达到数值精度上限；
+2. `1x1` 模拟合成与 `I_golden` 的 MSE 小于 `1e-10`；
+3. `point_ids` 总数等于 `num_rendered`；
+4. 每个 tile 的 `stop - start` 与 `ranges` 一致；
+5. 每个 visible Gaussian 只有一个 `R_g`；
+6. `M_x` 较大时 `r_x` 不大于 `M_y` 较大时的 `r_y`；
+7. `epsilon` 减小时，细档位比例上升，PSNR/SSIM 上升；
+8. `fixed_4x4` 的实际 block 数最少，但 PSNR/SSIM 最低；
+9. `actual_vrs_block_count` 不使用简单除法结果替代；
+10. 输出的 `vs_golden` 与 `vs_gt` 不混在同一列。
+
+### 10.14 实施顺序
+
+建议按以下顺序实现，避免一次性引入过多复杂度：
+
+1. 从 `analyze_gaussian_pixel_coverage.py` 迁移 debug buffer 解析；
+2. 在 `vrs_rate_benchmark.py` 中完成模型和相机加载；
+3. 实现 golden pass 和 `I_golden` 一致性检查；
+4. 实现单 tile 的 alpha、`T_g`、`M_x/M_y` 计算；
+5. 实现逐高斯 `R_g` 选择；
+6. 实现两遍合成和 VRS alpha 重建；
+7. 实现 actual block 像素统计；
+8. 实现 PSNR/SSIM 和 CSV/JSON 输出；
+9. 先跑 bicycle 单视图；
+10. 跑三场景开发集；
+11. 跑七场景完整对比。
+
+---
 ## 11. 一致性检查
 
 实现后需检查：
@@ -702,4 +1167,6 @@ F_g(p) = T_g(p) * alpha_g(p) * c_g
 - 边界或高对比区域自动回退到细档位；
 - 每个高斯内部只有一个档位，便于统计和模拟。
 
-最终质量评测以 `1x1` golden 图为 reference，输出 PSNR 和 SSIM，并与固定档位、几何法、属性法进行对比。
+最终质量评测以 `1x1` golden 图为 reference，输出 PSNR 和 SSIM，并与固定档位、几何法、属性法进行对比。测试方法直接使用当前 3DGS 代码库中的已训练模型、真实 tile binning、真实深度排序和真实视角相关颜色，因此结果来自实际场景而非理想化构造。
+
+
