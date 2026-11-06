@@ -1,4 +1,4 @@
-﻿# 3DGS 逐高斯 VRS 档位选择、像素统计与实际场景测试设计
+# 3DGS 逐高斯 VRS 档位选择、像素统计与实际场景测试设计
 
 ## 1. 目标与范围
 
@@ -6,14 +6,13 @@
 
 核心思想：
 
-1. 对每个投影后的高斯球，在其覆盖像素内逐像素计算相邻像素间的可见变化。
-2. 变化量同时包含：
+1. 对每个投影后的高斯球，在其覆盖像素内逐像素计算相邻像素间的变化。
+2. 变化量由确定性量直接计算：
    - 高斯衰减 `exp(-1/2 d^T Sigma^-1 d)`；
    - 有效 opacity；
-   - Gaussian color；
-   - 该高斯在当前合成序列中的透射率权重。
-3. 对每个高斯取覆盖范围内最大像素间变化。
-4. 用该最大变化决定该高斯的唯一 VRS 档位。
+   - 当前视角下的 Gaussian color。
+3. 第一版不引入透射率权重 `T_g(p)`；每个像素可以直接计算得到自己需要的 VRS 档位。
+4. 为满足“每个高斯使用同一个 VRS 档位”的约束，把像素级档位聚合成该高斯的统一档位。
 5. 使用 `1x1` 档位渲染结果作为 golden reference。
 6. 对不同 VRS 策略的最终出图计算 `PSNR` 和 `SSIM`。
 
@@ -85,29 +84,38 @@ P_g = { p : r_g(p) <= 9, p inside image }
 
 ## 3. 高斯内逐像素变化指标
 
-### 3.1 单高斯可见贡献
+### 3.1 单高斯确定性贡献
 
-对像素 `p`，高斯 `g` 对最终图像的贡献可写为：
+对像素 `p`，高斯 `g` 的单高斯贡献定义为：
 
 ```text
-F_g(p) = T_g(p) * alpha_g(p) * c_g
+F_g(p) = alpha_g(p) * c_g
 ```
 
 其中：
 
-- `alpha_g(p)` 包含 opacity 与高斯衰减；
-- `c_g` 是该高斯当前视角下的 RGB 颜色；
-- `T_g(p)` 是合成到该高斯前的透射率，即此前所有高斯的累积透过率。
-
-`T_g(p)` 来自 `1x1` golden 渲染过程。引入 `T_g(p)` 的原因是：同一个 alpha 变化如果发生在已经几乎被遮挡的区域，其最终可见变化较小；如果发生在前景透射率高的区域，则最终可见变化较大。
-
-如果只想做单高斯理论统计，可先使用近似：
-
 ```text
-T_g(p) = 1
+alpha_g(p) = o_eff_g * exp(-0.5 * r_g(p))
+F_g(p) in R^3
 ```
 
-但最终 PSNR/SSIM 对比方案必须使用 golden pass 中的真实 `T_g(p)`。
+- `alpha_g(p)` 同时包含有效 opacity 和 Gaussian falloff；
+- `c_g` 是该高斯当前视角下的 RGB 颜色；
+- 投影中心、`Sigma2D_g`、`o_eff_g` 和 `c_g` 在给定视图中都是确定的。
+
+因此不需要先渲染 golden 图、不需要读取每个高斯的透射率，也不需要知道遮挡顺序，就可以直接计算：
+
+```text
+F_g(p), F_g(p + e_x), F_g(p + e_y)
+```
+
+透射率加权版本：
+
+```text
+T_g(p) * alpha_g(p) * c_g
+```
+
+不作为第一版主方案。它可以作为后续可选消融，用于分析遮挡对最终可见误差的影响。
 
 ### 3.2 相邻像素间变化
 
@@ -120,27 +128,73 @@ Delta_y F_g(p) = || F_g(p + e_y) - F_g(p) ||_1 / 3
 
 其中 `e_x = (1, 0)`，`e_y = (0, 1)`。
 
-如果需要更完整地捕捉斜向变化，也可以加入对角邻居：
+由于 `c_g` 在同一个高斯内是常数，上式等价于：
 
 ```text
-Delta_d1 F_g(p) = || F_g(p + e_x + e_y) - F_g(p) ||_1 / 3
-Delta_d2 F_g(p) = || F_g(p + e_x - e_y) - F_g(p) ||_1 / 3
+Delta_x F_g(p)
+= |alpha_g(p + e_x) - alpha_g(p)| * ||c_g||_1 / 3
+
+Delta_y F_g(p)
+= |alpha_g(p + e_y) - alpha_g(p)| * ||c_g||_1 / 3
 ```
 
-第一版建议只用 `x` 和 `y` 两个方向，因为常见 VRS 档位也是水平/垂直各向异性档位。
+这说明 color 的作用是把 alpha 的空间变化转换成可见 RGB 变化。若 `c_g` 很小，同一个 alpha 变化对应的可见变化也小；若 `c_g` 与背景或后续合成颜色差异大，则该变化对最终图像更明显。
 
-对每个像素取局部最大变化：
+如果需要更完整地捕捉斜向变化，也可以加入对角邻居。第一版建议只用 `x` 和 `y` 两个方向，因为常见 VRS 档位也是水平/垂直各向异性档位。
+
+一条边上的差异同时归到两个相邻像素：
 
 ```text
 D_g^x(p) = max(Delta_x F_g(p), Delta_x F_g(p - e_x))
 D_g^y(p) = max(Delta_y F_g(p), Delta_y F_g(p - e_y))
 ```
 
-即一条边的差异同时归到两个相邻像素上，避免漏掉边界像素。
+### 3.3 逐像素直接计算 VRS 档位
 
-### 3.3 每个高斯的最大像素间变化
+给定允许的相邻像素可见变化阈值 `epsilon`，像素 `p` 可以直接计算自己的理想档位：
 
-对高斯 `g` 的覆盖区域取最大值：
+```text
+r_p,x^ideal = epsilon / D_g^x(p)
+r_p,y^ideal = epsilon / D_g^y(p)
+```
+
+量化到合法 VRS 采样间隔：
+
+```text
+r_p,x = clamp(floor(r_p,x^ideal), 1, 4)
+r_p,y = clamp(floor(r_p,y^ideal), 1, 4)
+R_p   = (r_p,x, r_p,y)
+```
+
+推荐阈值映射：
+
+```text
+D <= epsilon / 4   ->  4
+epsilon / 4 < D <= epsilon / 2  ->  2
+D > epsilon / 2    ->  1
+```
+
+推荐 `epsilon` 扫描：
+
+```text
+epsilon = 1/255, 2/255, 4/255
+```
+
+逐像素档位 `R_p` 是完整的高斯内变化指标。它表示：如果不受“每个高斯一个档位”约束，像素 `p` 及其相邻边在这个高斯内需要什么采样密度。`R_p` 是单高斯诊断量，不是最终屏幕 VRS mask；第一版最终仍会聚合为每个高斯的 `R_g`。
+
+### 3.4 聚合为每个高斯的统一档位
+
+为了满足每个高斯只有一个 VRS 档位，对像素级档位取最细要求：
+
+```text
+r_{g,x} = min_{p in P_g} r_p,x
+r_{g,y} = min_{p in P_g} r_p,y
+R_g     = (r_{g,x}, r_{g,y})
+```
+
+注意这里取 `min` 而不是 `max`，因为较大的 `r` 表示较粗采样；任何像素需要细采样时，整个高斯都必须回退到细档位。
+
+同时记录最大像素间变化：
 
 ```text
 M_g^x = max_{p in P_g} D_g^x(p)
@@ -148,15 +202,23 @@ M_g^y = max_{p in P_g} D_g^y(p)
 M_g   = max(M_g^x, M_g^y)
 ```
 
-含义：
+在阈值映射下，`min r_p` 与由 `M_g` 推导出的保守档位等价：
 
-- `M_g^x`：水平方向最大像素间变化；
-- `M_g^y`：垂直方向最大像素间变化；
-- `M_g`：全方向最大像素间变化。
+```text
+R_g = rate_from_max_change(M_g^x, M_g^y, epsilon)
+```
 
-`M_g` 就是该高斯统一 VRS 档位的选择尺度。
+因此可以直接逐像素计算 `R_p`，也可以先计算 `M_x/M_y` 再推导 `R_g`。推荐实现中同时保存：
 
-### 3.4 与直接梯度的关系
+```text
+M_x, M_y, M
+per-pixel rate histogram
+final uniform R_g
+```
+
+这样既能解释高斯内部的中心/边界/尾部变化，又保证最终每个高斯只有一个档位。
+
+### 3.5 与直接梯度的关系
 
 若使用连续梯度近似，则有：
 
@@ -172,6 +234,7 @@ Delta_x F_g(p) ~= || partial F_g / partial x ||_1 / 3
 partial alpha_g / partial p
     = -alpha_g(p) * Sigma2D_g^{-1} d_g(p)
 ```
+
 
 ---
 
@@ -195,52 +258,55 @@ partial alpha_g / partial p
 w(R) = 1 / (r_x * r_y)
 ```
 
-### 4.2 基于最大像素间变化的快速选择
+### 4.2 逐像素直接档位
 
-给定允许的相邻像素可见变化阈值 `epsilon`，先计算理想采样间隔：
+第一版主策略不使用透射率，也不先取最大值。流程为：
+
+```text
+for p in P_g:
+    compute alpha_g(p)
+    compute D_g^x(p), D_g^y(p)
+    compute R_p = (r_p,x, r_p,y)
+```
+
+然后按方向取最细要求：
+
+```text
+r_{g,x} = min_{p in P_g} r_p,x
+r_{g,y} = min_{p in P_g} r_p,y
+R_g     = (r_{g,x}, r_{g,y})
+```
+
+这等价于用最大像素间变化做保守选择，但实现语义更直接：先知道每个像素需要什么档位，再为整个高斯选择能覆盖所有像素要求的唯一档位。
+
+### 4.3 最大变化的等价形式
+
+若只需要最终统一档位，可以先计算：
+
+```text
+M_g^x = max_{p in P_g} D_g^x(p)
+M_g^y = max_{p in P_g} D_g^y(p)
+```
+
+再计算：
 
 ```text
 s_x = epsilon / M_g^x
 s_y = epsilon / M_g^y
+
+r_{g,x} = clamp(floor(s_x), 1, 4)
+r_{g,y} = clamp(floor(s_y), 1, 4)
 ```
 
-再量化到合法 VRS 档位：
+该结果与逐像素 `min r_p` 聚合一致，适合作为快速实现或交叉验证。
 
-```text
-r_x = clamp(floor(s_x), 1, 4)
-r_y = clamp(floor(s_y), 1, 4)
-```
+### 4.4 候选档位验证
 
-即：
-
-```text
-R_g = (r_x, r_y)
-```
-
-若 `M_g^x` 很小，可以使用较大的水平采样间隔；若 `M_g^y` 很小，可以使用较大的垂直采样间隔。
-
-示例阈值映射：
-
-```text
-M <= epsilon / 4   ->  4
-epsilon / 4 < M <= epsilon / 2  ->  2
-epsilon / 2 < M <= epsilon      ->  1
-M > epsilon                   ->  1
-```
-
-推荐 `epsilon` 扫描：
-
-```text
-epsilon = 1/255, 2/255, 4/255
-```
-
-### 4.3 候选档位验证式选择
-
-快速公式可能低估粗档位带来的重建误差。更稳妥的做法是候选档位搜索：
+阈值公式可能低估粗档位带来的重建误差。可选的验证式选择为：
 
 ```text
 for R in candidates sorted from coarse to fine:
-    reconstruct F_g under R
+    reconstruct alpha_g under R
     E_R = max_{p in P_g} || F_R(p) - F_g(p) ||_1 / 3
     if E_R <= epsilon:
         R_g = R
@@ -248,8 +314,6 @@ for R in candidates sorted from coarse to fine:
 else:
     R_g = (1, 1)
 ```
-
-推荐优先使用候选验证式选择，快速公式作为初始剪枝或理论分析。
 
 候选档位按粗到细排序：
 
@@ -266,23 +330,8 @@ else:
 - 若 `M_g^x < M_g^y`，优先测试 `4x2`；
 - 若 `M_g^x > M_g^y`，优先测试 `2x4`。
 
-### 4.4 单高斯统一档位
+主结果可以先使用逐像素直接档位；候选验证作为更保守的对照方法。
 
-最终每个高斯只保留一个档位：
-
-```text
-R_g = (r_{g,x}, r_{g,y})
-```
-
-同一个高斯内部不再分中心、边界、尾部区域。高斯内部逐像素变化只用于计算：
-
-```text
-M_g^x, M_g^y, M_g
-```
-
-然后取最大值决定该高斯的唯一档位。
-
----
 
 ## 5. 理论像素数量统计
 
@@ -379,14 +428,16 @@ I_golden = render_3dgs(view, all_gaussians, rate = 1x1)
 
 `I_golden` 是所有质量评测的 reference，不使用数据集 GT 图作为 PSNR/SSIM 的 primary reference。
 
-Golden pass 同时记录：
+Golden pass 输出：
 
 ```text
-T_g(p)       每个高斯合成前的透射率
+I_golden
 alpha_g(p)   全分辨率 alpha
 depth_g      高斯深度
 R_g          该高斯最终选择的 VRS 档位
 ```
+
+档位选择不记录、也不依赖每个高斯的 `T_g(p)`。排序和合成只用于生成 golden 图与后续 VRS 模拟图。
 
 ### 6.2 逐高斯 VRS 模拟
 
@@ -449,9 +500,9 @@ I_vrs = C + T * background
 
 需要注意：
 
-- `T_g(p)` 和最终 `T(p)` 在 VRS 模拟中会随 alpha 重建变化；
-- 如果完全离线实现成本过高，可先用 golden pass 中的 `T_g(p)` 固定每个高斯的贡献权重，再累加得到近似图像；
-- 最终主结果建议使用顺序合成版本，固定 `T_g(p)` 只作为快速近似。
+- VRS 模拟中的 `T(p)` 会随 alpha 重建变化；
+- 第一版不需要预先保存每个高斯的 `T_g(p)`；
+- 主结果使用顺序合成版本，保证遮挡顺序与最终图像一致。
 
 ---
 
@@ -534,9 +585,9 @@ p10_ssim
 | `G` | `1x1` golden | 标准 3DGS 渲染，质量 reference |
 | `F1` | 固定 `2x2` | 所有高斯统一使用 `2x2` |
 | `F2` | 固定 `4x4` | 所有高斯统一使用 `4x4` |
-| `A1` | 最大像素变化 + opacity/衰减 | 使用 `T=1` 的单高斯贡献 |
-| `A2` | 最大像素变化 + opacity/衰减/color | 使用 `F_g = alpha_g * c_g` |
-| `A3` | golden 透射率加权 | 使用 `F_g = T_g * alpha_g * c_g` |
+| `A1` | 逐像素变化 + opacity/衰减 | 只使用 alpha 变化 |
+| `A2` | 逐像素变化 + opacity/衰减/color | 主方案，`F_g = alpha_g * c_g` |
+| `A3` | 透射率加权 | 可选后续消融，`F_g = T_g * alpha_g * c_g` |
 | `A4` | 候选档位验证 | 用重建误差直接验证选择 |
 | `S1` | 仅按长短轴 | 旧几何法，作为消融对照 |
 | `S2` | 仅按 opacity | 旧属性法，作为消融对照 |
@@ -544,7 +595,7 @@ p10_ssim
 主对比：
 
 ```text
-G vs A3
+G vs A2
 G vs A4
 G vs F1
 G vs F2
@@ -553,10 +604,12 @@ G vs F2
 消融对比：
 
 ```text
-A1 vs A2 vs A3
-A3 vs A4
-A3 vs S1 vs S2
+A1 vs A2
+A2 vs A4
+A2 vs S1 vs S2
 ```
+
+`A3` 只作为后续可选消融，不进入第一版主表。
 
 ---
 
@@ -607,6 +660,14 @@ M
 R_x
 R_y
 rate_name
+pixel_rate_histogram_json
+pixel_rate_1x1_fraction
+pixel_rate_1x2_fraction
+pixel_rate_2x1_fraction
+pixel_rate_2x2_fraction
+pixel_rate_2x4_fraction
+pixel_rate_4x2_fraction
+pixel_rate_4x4_fraction
 full_pixel_count
 vrs_pixel_count
 pixel_saving
@@ -854,10 +915,10 @@ power = -0.5 * (conic_xx * dx^2 + conic_yy * dy^2)
 alpha = opacity_eff * exp(power)
 ```
 
-5. 计算当前高斯的可见贡献：
+5. 计算当前高斯的确定性贡献用于档位选择：
 
 ```python
-F = transmittance * alpha * rgb_g
+F = alpha * rgb_g
 ```
 
 6. 对 `F` 计算相邻像素差：
@@ -882,9 +943,9 @@ color += transmittance * alpha * rgb_g
 transmittance *= 1 - alpha
 ```
 
-9. 记录该高斯在本 tile 的覆盖像素和 VRS block。
+9. 记录该高斯在本 tile 的覆盖像素、逐像素档位直方图和 VRS block。
 
-由于 `ranges` 已经是真实 rasterizer 的结果，此流程得到的 `T_g(p)` 来自实际遮挡顺序，而不是假设 `T=1`。
+这里的 `transmittance` 只用于复现 golden 图，不参与 `F = alpha * rgb_g` 的档位选择。由于 `ranges` 来自真实 rasterizer，排序和遮挡顺序仍然是实际场景结果。
 
 ### 10.7 VRS alpha 重建
 
@@ -926,10 +987,10 @@ alpha_vrs = torch.nn.functional.interpolate(
 目的：
 
 - 生成 `I_golden`；
-- 获取每个高斯的真实 `T_g(p)`；
-- 计算每个高斯的 `M_x`、`M_y`、`M`；
-- 统计全分辨率覆盖像素；
-- 选择每个高斯的 `R_g`。
+- 基于确定性 `F_g = alpha_g * c_g` 计算逐像素变化和逐像素档位；
+- 聚合得到每个高斯的 `R_g`；
+- 记录 `M_x`、`M_y`、`M`；
+- 统计全分辨率覆盖像素。
 
 #### Pass 2：VRS pass
 
@@ -1122,7 +1183,7 @@ rasterizer_antialiasing
 1. 从 `analyze_gaussian_pixel_coverage.py` 迁移 debug buffer 解析；
 2. 在 `vrs_rate_benchmark.py` 中完成模型和相机加载；
 3. 实现 golden pass 和 `I_golden` 一致性检查；
-4. 实现单 tile 的 alpha、`T_g`、`M_x/M_y` 计算；
+4. 实现单 tile 的 alpha、`F_g = alpha_g * c_g`、逐像素档位和 `M_x/M_y` 计算；
 5. 实现逐高斯 `R_g` 选择；
 6. 实现两遍合成和 VRS alpha 重建；
 7. 实现 actual block 像素统计；
@@ -1139,7 +1200,7 @@ rasterizer_antialiasing
 1. `epsilon` 变小时，整体档位应变细，PSNR/SSIM 应升高。
 2. `1x1` 档位应输出与 golden 完全一致，PSNR 为无穷大或达到数值精度上限。
 3. 固定 `4x4` 通常理论像素节省最多，但 PSNR/SSIM 最低。
-4. 候选验证式 `A4` 不应比 `A3` 差，除非候选搜索实现有误。
+4. 候选验证式 `A4` 不应比直接阈值式 `A2` 差，除非候选搜索实现有误。
 5. `M_x` 大时 `r_x` 不应大于 `M_y` 对应的 `r_y`。
 6. 每个高斯只允许一个 `R_g`，不能出现同一高斯内部多个档位。
 7. PSNR/SSIM 的 reference 必须是同视图 `1x1` golden，而不是数据集 GT。
@@ -1149,24 +1210,25 @@ rasterizer_antialiasing
 
 ## 12. 结论
 
-本设计将 VRS 档位选择从几何近似改为**基于最终可见贡献的逐像素变化**：
+本设计将 VRS 档位选择从几何近似改为**基于单高斯确定性贡献的逐像素变化**：
 
 ```text
-F_g(p) = T_g(p) * alpha_g(p) * c_g
+F_g(p) = alpha_g(p) * c_g
 ```
 
 其中：
 
-- `T_g(p)` 引入遮挡与合成顺序；
 - `alpha_g(p)` 同时包含 opacity 和 Gaussian falloff；
-- `c_g` 使最终变化按颜色通道加权。
+- `c_g` 使 alpha 的空间变化按颜色通道加权；
+- 给定视角后，高斯投影、opacity 和 color 都是确定量。
 
-每个高斯在其覆盖像素内计算相邻像素间的最大变化，并用该最大值选择唯一 VRS 档位。这样可以保证：
+每个高斯在其覆盖像素内先直接计算逐像素变化和逐像素 VRS 档位，再取最细要求聚合成唯一 VRS 档位。这样可以保证：
 
 - 变化平坦的高斯使用粗档位；
+- 中心、边界、尾部的要求可以直接从像素级指标解释；
 - 边界或高对比区域自动回退到细档位；
 - 每个高斯内部只有一个档位，便于统计和模拟。
 
-最终质量评测以 `1x1` golden 图为 reference，输出 PSNR 和 SSIM，并与固定档位、几何法、属性法进行对比。测试方法直接使用当前 3DGS 代码库中的已训练模型、真实 tile binning、真实深度排序和真实视角相关颜色，因此结果来自实际场景而非理想化构造。
+第一版档位选择不依赖透射率，因此不需要两遍依赖遮挡的权重计算；透射率只出现在最终合成中。最终质量评测以 `1x1` golden 图为 reference，输出 PSNR 和 SSIM，并与固定档位、几何法、属性法进行对比。测试方法直接使用当前 3DGS 代码库中的已训练模型、真实 tile binning、真实深度排序和真实视角相关颜色，因此结果来自实际场景而非理想化构造。
 
 
