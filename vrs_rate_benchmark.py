@@ -73,6 +73,10 @@ def parse_args():
         "--rate_formula", choices=("gradient", "formula"), default="gradient",
         help="gradient uses measured max pixel change; formula uses axis/opacity/color formula.",
     )
+    parser.add_argument(
+        "--formula_mode", choices=("full", "axes"), default="full",
+        help="full uses axes+opacity+color; axes uses only long/short axes.",
+    )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--save_views", type=int, default=3)
@@ -397,26 +401,35 @@ def compute_tile_metrics(
 
 
 def reconstruct_vrs_alpha(alpha, rate_x, rate_y):
+    """Screen-aligned block mean + nearest replicate (doc 10.7 rule A)."""
     if rate_x == 1 and rate_y == 1:
         return alpha
     pooled = F.avg_pool2d(alpha.unsqueeze(1), kernel_size=(rate_y, rate_x))
-    restored = F.interpolate(
-        pooled, scale_factor=(rate_y, rate_x), mode="bicubic", align_corners=False
-    ).squeeze(1)
+    restored = pooled.repeat_interleave(rate_x, dim=-1).repeat_interleave(rate_y, dim=-2)
+    return restored.squeeze(1)
+
+
+def reconstruct_vrs_alpha_primitive(alpha, rate_x, rate_y, phase_x, phase_y):
+    """Primitive-granularity VRS reconstruction.
+
+    The coarse sample grid is anchored at each Gaussian's own projected
+    center (phase), not at a screen-aligned block origin. Coarse samples are
+    block means over the phase-anchored grid, replicated back to full
+    resolution with nearest semantics. alpha: [n, H, W], int rates/phases.
+    """
+    if rate_x == 1 and rate_y == 1:
+        return alpha
+    n, height, width = alpha.shape
+    padded = F.pad(
+        alpha,
+        (phase_x, rate_x - 1 - phase_x, phase_y, rate_y - 1 - phase_y),
+    )
+    pooled = F.avg_pool2d(padded.unsqueeze(1), kernel_size=(rate_y, rate_x))
+    restored = pooled.repeat_interleave(rate_x, dim=-1).repeat_interleave(rate_y, dim=-2)
+    restored = restored[
+        :, :, phase_y : phase_y + height, phase_x : phase_x + width
+    ].squeeze(1)
     return restored
-
-
-def count_vrs_blocks(point_ids, rates_x, rates_y, alpha, support, sample_count):
-    unique_rates = torch.unique(torch.stack((rates_x, rates_y), dim=1), dim=0)
-    for rate_row in unique_rates:
-        rx, ry = int(rate_row[0].item()), int(rate_row[1].item())
-        mask = (rates_x == rx) & (rates_y == ry)
-        ids = point_ids[mask].long()
-        group_support = support[mask].float().unsqueeze(1)
-        pooled = F.avg_pool2d(group_support, kernel_size=(ry, rx))
-        blocks = pooled > 0.0
-        counts = blocks.sum(dim=(1, 2, 3)).long()
-        sample_count.scatter_add_(0, ids, counts)
 
 
 def quantize_sample_interval(interval):
@@ -426,8 +439,8 @@ def quantize_sample_interval(interval):
     return rate
 
 
-def formula_uniform_rates(conic_opacity, colors, epsilon):
-    """Select per-Gaussian VRS from sigma_x/y, opacity and color."""
+def formula_uniform_rates(conic_opacity, colors, epsilon, formula_mode="full"):
+    """Select per-Gaussian VRS from sigma_x/y and optionally opacity/color."""
     qxx = conic_opacity[:, 0]
     qxy = conic_opacity[:, 1]
     qyy = conic_opacity[:, 2]
@@ -438,8 +451,11 @@ def formula_uniform_rates(conic_opacity, colors, epsilon):
     sigma_x = torch.sqrt((qyy / det).clamp_min(1.0e-20))
     sigma_y = torch.sqrt((qxx / det).clamp_min(1.0e-20))
 
-    color_weight = colors.norm(dim=1)
-    base = color_weight * opacity * math.exp(-0.5)
+    if formula_mode == "axes":
+        base = torch.ones_like(opacity) * math.exp(-0.5)
+    else:
+        color_weight = colors.norm(dim=1)
+        base = color_weight * opacity * math.exp(-0.5)
 
     max_x = base / sigma_x
     max_y = base / sigma_y
@@ -681,7 +697,7 @@ def _scheme_rows(
 def run_view(
     rasterized, colors, width, height, background, epsilon, alpha_threshold,
     device, schemes=("uniform", "interior"), vrs_alpha_limit=1.0,
-    min_psnr=40.0, rate_formula="gradient",
+    min_psnr=40.0, rate_formula="gradient", formula_mode="full",
 ):
     point_count = colors.shape[0]
     full_count = torch.zeros(point_count, dtype=torch.int64, device=device)
@@ -711,7 +727,7 @@ def run_view(
 
     if rate_formula == "formula":
         uniform_rate_x, uniform_rate_y = formula_uniform_rates(
-            rasterized.conic_opacity, colors, epsilon
+            rasterized.conic_opacity, colors, epsilon, formula_mode=formula_mode
         )
     else:
         uniform_rate_x = change_rate(max_x, epsilon)
@@ -985,6 +1001,7 @@ def main():
                     vrs_alpha_limit=args.vrs_alpha_limit,
                     min_psnr=args.min_psnr,
                     rate_formula=args.rate_formula,
+                    formula_mode=args.formula_mode,
                 )
                 common = {
                     key: value for key, value in result.items()
@@ -1034,6 +1051,7 @@ def main():
         "vrs_alpha_limit": args.vrs_alpha_limit,
         "min_psnr": args.min_psnr,
         "rate_formula": args.rate_formula,
+        "formula_mode": args.formula_mode,
         "device": torch.cuda.get_device_name(),
         "pytorch": torch.__version__,
         "views": view_rows,

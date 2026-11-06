@@ -46,3 +46,7 @@ def test_formula_uniform_rates_uses_axes_opacity_color():
     rx, ry = vrs.formula_uniform_rates(conic, colors, epsilon=0.02)
     assert int(rx.item()) == 1
     assert int(ry.item()) == 1
+
+    rx, ry = vrs.formula_uniform_rates(conic, colors, epsilon=0.4, formula_mode="axes")
+    assert int(rx.item()) == 4
+    assert int(ry.item()) == 2

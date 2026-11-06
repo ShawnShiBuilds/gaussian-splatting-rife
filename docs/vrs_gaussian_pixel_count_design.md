@@ -1630,10 +1630,13 @@ R_g = (r_x, r_y)
 
 ```text
 --rate_formula gradient | formula
+--formula_mode full | axes
 ```
 
 - `gradient`：使用实测最大逐像素变化；
-- `formula`：使用上述基于长短轴、opacity、color 的闭式公式。
+- `formula`：使用上述基于长短轴、opacity、color 的闭式公式；
+- `formula_mode=full`：使用 `w_c * opacity`；
+- `formula_mode=axes`：只使用长短轴，`base = exp(-0.5)`。
 
 ### 14.3 Garden 阈值测试
 
@@ -1672,6 +1675,47 @@ min_psnr         = 0
 - 使用该公式（`w_c = ||c||_2`）时，`epsilon = 0.0001` 是 Garden 场景中 `PSNR > 40 dB` 的可用阈值；
 - 对应理论像素节省约为 `1.63%`；
 - 若需要更高节省率，可以在公式档位基础上叠加质量守卫，再由 `min_psnr` 控制最终质量。
+
+
+### 14.5 只使用长短轴的 Garden 测试
+
+配置：
+
+```text
+view           = 92
+iteration      = 30000
+scheme         = uniform
+rate_formula   = formula
+formula_mode   = axes
+min_psnr       = 0
+```
+
+此时：
+
+```text
+base = exp(-0.5)
+M_x  = base / sigma_x
+M_y  = base / sigma_y
+```
+
+不使用 opacity，也不使用 color。
+
+结果：
+
+| epsilon | saving | PSNR |
+|---|---:|---:|
+| `0.010000` | `0.5398%` | `76.135 dB` |
+| `0.050000` | `12.7974%` | `63.680 dB` |
+| `0.100000` | `32.1410%` | `55.104 dB` |
+| `0.200000` | `54.7294%` | `45.670 dB` |
+| `0.250000` | `60.9060%` | `42.980 dB` |
+| `0.300000` | `65.2569%` | `40.822 dB` |
+
+结论：
+
+- 只使用长短轴时，`epsilon = 0.3` 仍是 `PSNR > 40 dB` 的可用设置；
+- 在 `epsilon = 0.3` 下，理论像素节省约为 `65.26%`；
+- 若需要保留质量余量，推荐 `epsilon = 0.25`，对应 `PSNR = 42.98 dB`、saving `60.91%`。
 
 
 ### 14.4 Saving rate 的定义
