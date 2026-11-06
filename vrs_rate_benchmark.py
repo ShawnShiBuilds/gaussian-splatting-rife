@@ -438,7 +438,7 @@ def formula_uniform_rates(conic_opacity, colors, epsilon):
     sigma_x = torch.sqrt((qyy / det).clamp_min(1.0e-20))
     sigma_y = torch.sqrt((qxx / det).clamp_min(1.0e-20))
 
-    color_weight = (colors.abs().sum(dim=1) / 3.0).clamp(0.0, 1.0)
+    color_weight = colors.norm(dim=1)
     base = color_weight * opacity * math.exp(-0.5)
 
     max_x = base / sigma_x
