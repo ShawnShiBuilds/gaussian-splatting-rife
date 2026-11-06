@@ -1192,6 +1192,87 @@ rasterizer_antialiasing
 10. 跑三场景开发集；
 11. 跑七场景完整对比。
 
+### 10.15 已实现验证结果
+
+当前实现已落地为：
+
+```text
+vrs_rate_benchmark.py
+tests/test_vrs_rate_benchmark.py
+```
+
+实现要点：
+
+- 直接调用本地 `submodules/diff-gaussian-rasterization` 的 debug rasterizer；
+- 解析真实 `geomBuffer`、`binningBuffer` 和 `imgBuffer`；
+- 使用真实 tile binning 和深度排序；
+- 逐像素计算确定性变化并聚合为每个高斯的唯一 VRS 档位；
+- 使用 block 均值模拟 VRS alpha；
+- 用真实 `1x1` golden 图计算 PSNR/SSIM；
+- 输出理论像素数量、实际 VRS block 数和逐高统计。
+
+#### 单一高斯验证
+
+配置：
+
+```text
+image     = 128 x 128
+epsilon   = 0.05
+opacity   = 0.85
+scale     = (0.42, 0.26, 0.18)
+color     = (0.15, 0.75, 0.35)
+```
+
+结果：
+
+```text
+golden_python_mse = 9.72e-18
+full_pixel_count  = 4960
+vrs_sample_count  = 1280
+pixel_saving      = 74.19%
+PSNR              = 50.386
+SSIM              = 0.996633
+```
+
+该结果满足：
+
+- Python 合成与 CUDA golden 完全一致；
+- 单高斯内部确实存在逐像素档位差异；
+- 聚合后的统一档位带来明显像素节省；
+- VRS 模拟图与 golden 图仍保持高相似度。
+
+#### Garden 实际模型验证
+
+模型：
+
+```text
+D:/AIProject/paper/gaussian-splatting/output/garden_images2_30k
+```
+
+配置：
+
+```text
+iteration = 30000
+view      = 92
+epsilon   = 0.05
+split     = auto
+```
+
+结果：
+
+```text
+golden_python_mse = 9.614e-13
+pixel_saving      = 58.1091%
+PSNR              = 31.598
+SSIM              = 0.960930
+```
+
+该结果表明：
+
+- 在真实 3DGS 模型上，Python 合成仍能精确复现 CUDA golden；
+- 真实场景中逐高斯统一 VRS 可带来约 `58%` 的理论 shading sample 节省；
+- 在 `epsilon=0.05` 下，最终图像相对 golden 仍保持 `31.6 dB` PSNR 和 `0.961` SSIM。
+
 ---
 ## 11. 一致性检查
 
