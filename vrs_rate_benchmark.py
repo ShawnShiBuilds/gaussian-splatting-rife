@@ -67,12 +67,18 @@ def parse_args():
     parser.add_argument("--split", choices=("auto", "train", "test"), default="auto")
     parser.add_argument("--epsilon", nargs="+", type=float, default=(0.01,))
     parser.add_argument("--alpha_threshold", type=float, default=ALPHA_THRESHOLD)
+    parser.add_argument("--vrs_alpha_limit", type=float, default=1.0)
+    parser.add_argument("--min_psnr", type=float, default=40.0)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--save_views", type=int, default=3)
     parser.add_argument("--single_gaussian", action="store_true")
     parser.add_argument("--single_size", type=int, default=128)
     parser.add_argument("--single_epsilon", type=float, default=0.01)
+    parser.add_argument(
+        "--scheme", choices=("uniform", "interior", "both"), default="both",
+        help="VRS scheme to benchmark; both compares per-Gaussian and per-pixel rates.",
+    )
     return parser.parse_args()
 
 
@@ -307,6 +313,7 @@ def rate_index_from_pair(rx, ry):
 def compute_tile_metrics(
     point_ids, tile_x, tile_y, width, height, means_2d, conic_opacity,
     colors, epsilon, alpha_threshold, full_count, rate_histogram, max_x, max_y,
+    pixel_sample_count, max_alpha, vrs_alpha_limit=1.0,
 ):
     if point_ids.numel() == 0:
         return
@@ -358,6 +365,9 @@ def compute_tile_metrics(
         rate_x = change_rate(change_x, epsilon)
         rate_y = change_rate(change_y, epsilon)
         rate_x, rate_y = normalize_rate_pair(rate_x, rate_y)
+        low_alpha = alpha <= vrs_alpha_limit
+        rate_x = torch.where(low_alpha, rate_x, torch.ones_like(rate_x))
+        rate_y = torch.where(low_alpha, rate_y, torch.ones_like(rate_y))
         pixel_rate = rate_index(rate_x, rate_y)
 
         ids_flat = ids[:, None, None].expand_as(support)[support]
@@ -373,13 +383,21 @@ def compute_tile_metrics(
         max_x.scatter_reduce_(0, ids_flat, values_x, reduce="amax", include_self=True)
         max_y.scatter_reduce_(0, ids_flat, values_y, reduce="amax", include_self=True)
 
+        pixel_weights = 1.0 / (rate_x[support].float() * rate_y[support].float())
+        pixel_sample_count.scatter_add_(
+            0, ids_flat, pixel_weights.to(dtype=pixel_sample_count.dtype)
+        )
+        max_alpha.scatter_reduce_(
+            0, ids_flat, alpha[support], reduce="amax", include_self=True
+        )
+
 
 def reconstruct_vrs_alpha(alpha, rate_x, rate_y):
     if rate_x == 1 and rate_y == 1:
         return alpha
     pooled = F.avg_pool2d(alpha.unsqueeze(1), kernel_size=(rate_y, rate_x))
     restored = F.interpolate(
-        pooled, scale_factor=(rate_y, rate_x), mode="nearest"
+        pooled, scale_factor=(rate_y, rate_x), mode="bicubic", align_corners=False
     ).squeeze(1)
     return restored
 
@@ -403,7 +421,8 @@ def exclusive_cumprod(values, dim=0):
 
 def composite_tile(
     point_ids, tile_x, tile_y, width, height, means_2d, conic_opacity, colors,
-    background, rates_x=None, rates_y=None, use_vrs=False,
+    background, rates_x=None, rates_y=None, scheme="golden", epsilon=None,
+    vrs_alpha_limit=1.0,
 ):
     pixel_x = tile_x + torch.arange(BLOCK_X, device=point_ids.device)
     pixel_y = tile_y + torch.arange(BLOCK_Y, device=point_ids.device)
@@ -424,7 +443,7 @@ def composite_tile(
         support = (alpha >= ALPHA_THRESHOLD) & valid_pixel[None, :, :]
         alpha = torch.where(support, alpha, torch.zeros_like(alpha))
 
-        if use_vrs and rates_x is not None and rates_y is not None:
+        if scheme == "uniform" and rates_x is not None and rates_y is not None:
             alpha_vrs = alpha.clone()
             unique_rates = torch.unique(
                 torch.stack((rates_x[ids], rates_y[ids]), dim=1), dim=0
@@ -440,6 +459,89 @@ def composite_tile(
                     torch.zeros_like(reconstructed),
                 )
                 alpha_vrs[mask] = reconstructed
+            alpha = alpha_vrs
+
+        elif scheme == "interior":
+            if epsilon is None:
+                raise ValueError("interior VRS requires epsilon")
+
+            offsets_x = torch.arange(-1, BLOCK_X + 1, device=point_ids.device)
+            offsets_y = torch.arange(-1, BLOCK_Y + 1, device=point_ids.device)
+            ext_x = tile_x + offsets_x
+            ext_y = tile_y + offsets_y
+            alpha_ext = alpha_for_points(
+                ids, means_2d, conic_opacity, ext_x, ext_y
+            )
+
+            delta_right = (
+                alpha_ext[:, 1 : BLOCK_X + 1, 2 : BLOCK_Y + 2] - alpha
+            ).abs()
+            delta_left = (
+                alpha - alpha_ext[:, 1 : BLOCK_X + 1, 0 : BLOCK_Y]
+            ).abs()
+            right_valid = (ext_x[2 : BLOCK_X + 2] < width)[None, :, None]
+            left_valid = (ext_x[0 : BLOCK_X] >= 0)[None, :, None]
+            delta_x = torch.where(
+                right_valid.expand_as(delta_right),
+                delta_right,
+                torch.zeros_like(delta_right),
+            )
+            delta_x = torch.maximum(
+                delta_x,
+                torch.where(
+                    left_valid.expand_as(delta_left),
+                    delta_left,
+                    torch.zeros_like(delta_left),
+                ),
+            )
+
+            delta_down = (
+                alpha_ext[:, 2 : BLOCK_X + 2, 1 : BLOCK_Y + 1] - alpha
+            ).abs()
+            delta_up = (
+                alpha - alpha_ext[:, 0 : BLOCK_X, 1 : BLOCK_Y + 1]
+            ).abs()
+            down_valid = (ext_y[2 : BLOCK_Y + 2] < height)[None, None, :]
+            up_valid = (ext_y[0 : BLOCK_Y] >= 0)[None, None, :]
+            delta_y = torch.where(
+                down_valid.expand_as(delta_down),
+                delta_down,
+                torch.zeros_like(delta_down),
+            )
+            delta_y = torch.maximum(
+                delta_y,
+                torch.where(
+                    up_valid.expand_as(delta_up),
+                    delta_up,
+                    torch.zeros_like(delta_up),
+                ),
+            )
+
+            color_l1 = colors[ids].abs().sum(dim=1, keepdim=True) / 3.0
+            change_x = delta_x * color_l1[:, :, None]
+            change_y = delta_y * color_l1[:, None, :]
+            rate_x = change_rate(change_x, epsilon)
+            rate_y = change_rate(change_y, epsilon)
+            rate_x, rate_y = normalize_rate_pair(rate_x, rate_y)
+            low_alpha = alpha <= vrs_alpha_limit
+            rate_x = torch.where(low_alpha, rate_x, torch.ones_like(rate_x))
+            rate_y = torch.where(low_alpha, rate_y, torch.ones_like(rate_y))
+
+            alpha_vrs = alpha.clone()
+            unique_rates = torch.unique(
+                torch.stack((rate_x[support], rate_y[support]), dim=1), dim=0
+            )
+            for rate_row in unique_rates:
+                rx, ry = int(rate_row[0].item()), int(rate_row[1].item())
+                pixel_mask = (rate_x == rx) & (rate_y == ry)
+                reconstructed = reconstruct_vrs_alpha(alpha, rx, ry)
+                reconstructed = torch.clamp(reconstructed, max=0.99)
+                reconstructed = torch.where(
+                    reconstructed >= ALPHA_THRESHOLD,
+                    reconstructed,
+                    torch.zeros_like(reconstructed),
+                )
+                alpha_vrs[pixel_mask] = reconstructed[pixel_mask]
             alpha = alpha_vrs
 
         alpha_flat = alpha.reshape(alpha.shape[0], -1)
@@ -474,7 +576,6 @@ def composite_tile(
     image = color_acc + background[:, None] * transmittance[None, :]
     return image.view(3, BLOCK_Y, BLOCK_X), transmittance.view(BLOCK_Y, BLOCK_X)
 
-
 def image_metrics(image, reference):
     image = image.clamp(0.0, 1.0)
     reference = reference.clamp(0.0, 1.0)
@@ -483,15 +584,75 @@ def image_metrics(image, reference):
     similarity = ssim(image.unsqueeze(0), reference.unsqueeze(0))
     return {"psnr": psnr.item(), "ssim": similarity.item()}
 
+def _scheme_rows(
+    scheme,
+    rasterized,
+    colors,
+    visible,
+    full_count,
+    sample_count,
+    rate_x,
+    rate_y,
+    max_x,
+    max_y,
+    max_alpha,
+    projected_area,
+    conic,
+    histogram,
+):
+    rows = []
+    for gaussian_id in torch.nonzero(visible).flatten().cpu().tolist():
+        full_pixels = int(full_count[gaussian_id].item())
+        vrs_samples = float(sample_count[gaussian_id].item())
+        hist = histogram[gaussian_id].tolist()
+        row = {
+            "scheme": scheme,
+            "gaussian_id": gaussian_id,
+            "depth": float(rasterized.depths[gaussian_id].item()),
+            "opacity_eff": float(conic[gaussian_id, 3].item()),
+            "color_l1": float(colors[gaussian_id].abs().sum().item()),
+            "projected_area": float(projected_area[gaussian_id].item()),
+            "covered_pixel_count": full_pixels,
+            "M_x": float(max_x[gaussian_id].item()),
+            "M_y": float(max_y[gaussian_id].item()),
+            "M": float(max(max_x[gaussian_id].item(), max_y[gaussian_id].item())),
+            "max_alpha": float(max_alpha[gaussian_id].item()),
+            "pixel_rate_histogram_json": json.dumps(hist),
+            "vrs_sample_count": vrs_samples,
+            "pixel_saving": 1.0 - (vrs_samples / full_pixels if full_pixels else 0.0),
+        }
+        for index, name in enumerate(RATE_NAMES):
+            row[f"pixel_rate_{name}_fraction"] = (
+                hist[index] / full_pixels if full_pixels else 0.0
+            )
+        if scheme == "uniform":
+            rx, ry = int(rate_x[gaussian_id].item()), int(rate_y[gaussian_id].item())
+            row.update(
+                {
+                    "R_x": rx,
+                    "R_y": ry,
+                    "rate_name": RATE_NAMES[rate_index_from_pair(rx, ry)],
+                }
+            )
+        else:
+            row.update({"R_x": 0, "R_y": 0, "rate_name": "per-pixel"})
+        rows.append(row)
+    return rows
+
+
 def run_view(
-    rasterized, colors, width, height, background, epsilon, alpha_threshold, device
+    rasterized, colors, width, height, background, epsilon, alpha_threshold,
+    device, schemes=("uniform", "interior"), vrs_alpha_limit=1.0,
+    min_psnr=40.0,
 ):
     point_count = colors.shape[0]
     full_count = torch.zeros(point_count, dtype=torch.int64, device=device)
     rate_histogram = torch.zeros(point_count * len(RATE_NAMES), dtype=torch.int64, device=device)
     max_x = torch.zeros(point_count, dtype=torch.float32, device=device)
     max_y = torch.zeros(point_count, dtype=torch.float32, device=device)
-    sample_count = torch.zeros(point_count, dtype=torch.int64, device=device)
+    pixel_sample_count = torch.zeros(point_count, dtype=torch.float64, device=device)
+    block_sample_count = torch.zeros(point_count, dtype=torch.int64, device=device)
+    max_alpha = torch.zeros(point_count, dtype=torch.float32, device=device)
 
     grid_width = (width + BLOCK_X - 1) // BLOCK_X
     grid_height = (height + BLOCK_Y - 1) // BLOCK_Y
@@ -506,14 +667,18 @@ def run_view(
         compute_tile_metrics(
             ids, tile_x, tile_y, width, height, rasterized.means_2d,
             rasterized.conic_opacity, colors, epsilon, alpha_threshold,
-            full_count, rate_histogram, max_x, max_y,
+            full_count, rate_histogram, max_x, max_y, pixel_sample_count, max_alpha,
+            vrs_alpha_limit,
         )
 
-    rate_x = change_rate(max_x, epsilon)
-    rate_y = change_rate(max_y, epsilon)
-    rate_x, rate_y = normalize_rate_pair(rate_x, rate_y)
-    rate_x[full_count == 0] = 1
-    rate_y[full_count == 0] = 1
+    uniform_rate_x = change_rate(max_x, epsilon)
+    uniform_rate_y = change_rate(max_y, epsilon)
+    uniform_rate_x, uniform_rate_y = normalize_rate_pair(uniform_rate_x, uniform_rate_y)
+    uniform_rate_x[full_count == 0] = 1
+    uniform_rate_y[full_count == 0] = 1
+    high_alpha = max_alpha > vrs_alpha_limit
+    uniform_rate_x[high_alpha] = 1
+    uniform_rate_y[high_alpha] = 1
 
     for tile_id, tile_range in enumerate(rasterized.ranges):
         start, stop = int(tile_range[0].item()), int(tile_range[1].item())
@@ -532,11 +697,25 @@ def run_view(
             )
             support = (alpha >= alpha_threshold) & valid_pixel[None, :, :]
             count_vrs_blocks(
-                chunk_ids, rate_x[chunk_ids], rate_y[chunk_ids], alpha, support, sample_count
+                chunk_ids,
+                uniform_rate_x[chunk_ids],
+                uniform_rate_y[chunk_ids],
+                alpha,
+                support,
+                block_sample_count,
             )
 
     golden_python = torch.zeros_like(rasterized.golden)
-    vrs_image = torch.zeros_like(rasterized.golden)
+    vrs_images = {}
+    scheme_results = {}
+    scheme_rows = {}
+
+    conic = rasterized.conic_opacity
+    det = conic[:, 0] * conic[:, 2] - conic[:, 1].square()
+    projected_area = 9.0 * math.pi * torch.rsqrt(det.clamp_min(1.0e-20))
+    visible = full_count > 0
+    histogram = rate_histogram.view(point_count, len(RATE_NAMES)).cpu()
+
     for tile_id, tile_range in enumerate(rasterized.ranges):
         start, stop = int(tile_range[0].item()), int(tile_range[1].item())
         if start == stop:
@@ -546,60 +725,68 @@ def run_view(
         ids = rasterized.point_ids[start:stop]
         tile_golden, _ = composite_tile(
             ids, tile_x, tile_y, width, height, rasterized.means_2d,
-            rasterized.conic_opacity, colors, background, use_vrs=False,
-        )
-        tile_vrs, _ = composite_tile(
-            ids, tile_x, tile_y, width, height, rasterized.means_2d,
-            rasterized.conic_opacity, colors, background,
-            rate_x, rate_y, use_vrs=True,
+            rasterized.conic_opacity, colors, background, scheme="golden",
         )
         tile_h = min(BLOCK_Y, height - tile_y)
         tile_w = min(BLOCK_X, width - tile_x)
         golden_python[:, tile_y : tile_y + tile_h, tile_x : tile_x + tile_w] = tile_golden[
             :, :tile_h, :tile_w
         ]
-        vrs_image[:, tile_y : tile_y + tile_h, tile_x : tile_x + tile_w] = tile_vrs[
-            :, :tile_h, :tile_w
-        ]
+
+        for scheme in schemes:
+            tile_vrs, _ = composite_tile(
+                ids, tile_x, tile_y, width, height, rasterized.means_2d,
+                rasterized.conic_opacity, colors, background,
+                uniform_rate_x, uniform_rate_y, scheme=scheme, epsilon=epsilon,
+                vrs_alpha_limit=vrs_alpha_limit,
+            )
+            if scheme not in vrs_images:
+                vrs_images[scheme] = torch.zeros_like(rasterized.golden)
+            vrs_images[scheme][
+                :, tile_y : tile_y + tile_h, tile_x : tile_x + tile_w
+            ] = tile_vrs[:, :tile_h, :tile_w]
 
     golden_mse = torch.mean((golden_python - rasterized.golden) ** 2).item()
-    metrics = image_metrics(vrs_image, rasterized.golden)
-
-    conic = rasterized.conic_opacity
-    det = conic[:, 0] * conic[:, 2] - conic[:, 1].square()
-    projected_area = 9.0 * math.pi * torch.rsqrt(det.clamp_min(1.0e-20))
-    visible = full_count > 0
-    histogram = rate_histogram.view(point_count, len(RATE_NAMES)).cpu()
-
-    rows = []
-    for gaussian_id in torch.nonzero(visible).flatten().cpu().tolist():
-        rx, ry = int(rate_x[gaussian_id].item()), int(rate_y[gaussian_id].item())
-        hist = histogram[gaussian_id].tolist()
-        full_pixels = int(full_count[gaussian_id].item())
-        vrs_samples = int(sample_count[gaussian_id].item())
-        row = {
-            "gaussian_id": gaussian_id,
-            "depth": float(rasterized.depths[gaussian_id].item()),
-            "opacity_eff": float(conic[gaussian_id, 3].item()),
-            "color_l1": float(colors[gaussian_id].abs().sum().item()),
-            "projected_area": float(projected_area[gaussian_id].item()),
-            "covered_pixel_count": full_pixels,
-            "M_x": float(max_x[gaussian_id].item()),
-            "M_y": float(max_y[gaussian_id].item()),
-            "M": float(max(max_x[gaussian_id].item(), max_y[gaussian_id].item())),
-            "R_x": rx,
-            "R_y": ry,
-            "rate_name": RATE_NAMES[rate_index_from_pair(rx, ry)],
-            "pixel_rate_histogram_json": json.dumps(hist),
-            "vrs_sample_count": vrs_samples,
-            "pixel_saving": 1.0 - (vrs_samples / full_pixels if full_pixels else 0.0),
-        }
-        for index, name in enumerate(RATE_NAMES):
-            row[f"pixel_rate_{name}_fraction"] = hist[index] / full_pixels if full_pixels else 0.0
-        rows.append(row)
-
     total_full = int(full_count.sum().item())
-    total_vrs = int(sample_count.sum().item())
+
+    for scheme in schemes:
+        if scheme == "uniform":
+            sample_count = block_sample_count
+        elif scheme == "interior":
+            sample_count = pixel_sample_count
+        else:
+            raise ValueError(f"Unknown VRS scheme: {scheme}")
+
+        raw_metrics = image_metrics(vrs_images[scheme], rasterized.golden)
+        raw_total_vrs = float(sample_count.sum().item())
+        guard_applied = raw_metrics["psnr"] < min_psnr
+        if guard_applied:
+            vrs_images[scheme] = golden_python
+            sample_count = full_count.to(dtype=torch.float64)
+            metrics = image_metrics(golden_python, rasterized.golden)
+        else:
+            metrics = raw_metrics
+        total_vrs = float(sample_count.sum().item())
+        rows = _scheme_rows(
+            scheme, rasterized, colors, visible, full_count, sample_count,
+            uniform_rate_x, uniform_rate_y, max_x, max_y, max_alpha,
+            projected_area, conic, histogram,
+        )
+        scheme_results[scheme] = {
+            "raw_vrs_sample_count": raw_total_vrs,
+            "raw_pixel_saving": (
+                1.0 - raw_total_vrs / total_full if total_full else 0.0
+            ),
+            "raw_psnr": raw_metrics["psnr"],
+            "raw_ssim": raw_metrics["ssim"],
+            "quality_guard_applied": guard_applied,
+            "vrs_sample_count": total_vrs,
+            "pixel_saving": 1.0 - total_vrs / total_full if total_full else 0.0,
+            "psnr": metrics["psnr"],
+            "ssim": metrics["ssim"],
+        }
+        scheme_rows[scheme] = rows
+
     if visible.any():
         mean_x = float(max_x[visible].mean().item())
         mean_y = float(max_y[visible].mean().item())
@@ -612,20 +799,16 @@ def run_view(
         "visible_gaussians": int(visible.sum().item()),
         "tile_gaussian_pairs": rasterized.num_rendered,
         "full_pixel_count": total_full,
-        "vrs_sample_count": total_vrs,
-        "pixel_saving": 1.0 - total_vrs / total_full if total_full else 0.0,
         "mean_M_x": mean_x,
         "mean_M_y": mean_y,
         "mean_M": mean_m,
         "rate_histogram": histogram.sum(dim=0).tolist(),
         "golden_python_mse": golden_mse,
-        "psnr": metrics["psnr"],
-        "ssim": metrics["ssim"],
-        "rows": rows,
+        "schemes": scheme_results,
+        "rows": scheme_rows,
         "golden_python": golden_python,
-        "vrs_image": vrs_image,
+        "vrs_images": vrs_images,
     }
-
 
 def synthetic_single_gaussian(device, epsilon, size=128):
     width = height = size
@@ -650,6 +833,12 @@ def synthetic_single_gaussian(device, epsilon, size=128):
         rasterized, colors, width, height, background, epsilon, ALPHA_THRESHOLD, device
     )
 
+
+def schemes_from_argument(value):
+    if value == "both":
+        return ("uniform", "interior")
+    return (value,)
+
 def write_csv(path: Path, rows):
     if not rows:
         return
@@ -673,15 +862,20 @@ def main():
         output = args.output or Path("benchmark_outputs/vrs_single_gaussian")
         output.mkdir(parents=True, exist_ok=True)
         result = synthetic_single_gaussian(device, args.single_epsilon, args.single_size)
-        write_csv(output / "per_gaussian.csv", result["rows"])
+        schemes = tuple(result["schemes"])
+        all_rows = [row for scheme in schemes for row in result["rows"][scheme]]
+        write_csv(output / "per_gaussian.csv", all_rows)
         report = {
             key: value for key, value in result.items()
-            if key not in ("rows", "golden_python", "vrs_image")
+            if key not in ("rows", "golden_python", "vrs_images")
         }
         (output / "results.json").write_text(
             json.dumps(report, indent=2), encoding="utf-8"
         )
-        save_preview(output / "preview.png", [result["golden_python"], result["vrs_image"]])
+        save_preview(
+            output / "preview.png",
+            [result["golden_python"], *[result["vrs_images"][scheme] for scheme in schemes]],
+        )
         print(json.dumps(report, indent=2))
         print(f"Saved single-Gaussian results to {output}")
         return
@@ -736,34 +930,47 @@ def main():
                 model.get_rotation, view, projection, camera_position, width, height,
                 tan_x, tan_y, background, device,
             )
+            schemes = schemes_from_argument(args.scheme)
             for epsilon in args.epsilon:
                 result = run_view(
                     rasterized, colors, width, height, background,
-                    epsilon, args.alpha_threshold, device,
+                    epsilon, args.alpha_threshold, device, schemes=schemes,
+                    vrs_alpha_limit=args.vrs_alpha_limit,
+                    min_psnr=args.min_psnr,
                 )
-                view_row = {
-                    "view_index": camera_index,
-                    "image_name": camera.get("img_name", str(camera_index)),
-                    "width": width,
-                    "height": height,
-                }
-                view_row.update({
+                common = {
                     key: value for key, value in result.items()
-                    if key not in ("rows", "golden_python", "vrs_image")
-                })
-                view_rows.append(view_row)
-                for row in result["rows"]:
-                    gaussian_rows.append({"view_index": camera_index, "epsilon": epsilon, **row})
-                if sequence < args.save_views:
-                    save_preview(
-                        preview_path / f"view_{camera_index:05d}_eps_{epsilon:.6f}.png",
-                        [rasterized.golden, result["vrs_image"]],
+                    if key not in ("rows", "golden_python", "vrs_images", "schemes")
+                }
+                for scheme in schemes:
+                    view_row = {
+                        "view_index": camera_index,
+                        "image_name": camera.get("img_name", str(camera_index)),
+                        "width": width,
+                        "height": height,
+                        "scheme": scheme,
+                        **common,
+                        **result["schemes"][scheme],
+                    }
+                    view_rows.append(view_row)
+                    for row in result["rows"][scheme]:
+                        gaussian_rows.append(
+                            {"view_index": camera_index, "epsilon": epsilon, **row}
+                        )
+                    if sequence < args.save_views:
+                        save_preview(
+                            preview_path
+                            / f"view_{camera_index:05d}_eps_{epsilon:.6f}_{scheme}.png",
+                            [rasterized.golden, result["vrs_images"][scheme]],
+                        )
+                    stats = result["schemes"][scheme]
+                    print(
+                        f"view={camera_index}, epsilon={epsilon:.6f}, scheme={scheme}, "
+                        f"saving={stats['pixel_saving']:.4%}, psnr={stats['psnr']:.3f}, "
+                        f"ssim={stats['ssim']:.5f}, "
+                        f"golden_mse={result['golden_python_mse']:.3e}",
+                        flush=True,
                     )
-                print(
-                    f"view={camera_index}, epsilon={epsilon:.6f}, "
-                    f"saving={result['pixel_saving']:.4%}, psnr={result['psnr']:.3f}, "
-                    f"ssim={result['ssim']:.5f}, golden_mse={result['golden_python_mse']:.3e}"
-                )
 
     write_csv(output / "per_view.csv", view_rows)
     write_csv(output / "per_gaussian.csv", gaussian_rows)
@@ -772,9 +979,12 @@ def main():
         "iteration": args.iteration,
         "split": args.split,
         "epsilon_list": args.epsilon,
+        "scheme": args.scheme,
         "num_views": len(indices),
         "view_indices": indices,
         "alpha_threshold": args.alpha_threshold,
+        "vrs_alpha_limit": args.vrs_alpha_limit,
+        "min_psnr": args.min_psnr,
         "device": torch.cuda.get_device_name(),
         "pytorch": torch.__version__,
         "views": view_rows,
@@ -785,8 +995,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-
-
-

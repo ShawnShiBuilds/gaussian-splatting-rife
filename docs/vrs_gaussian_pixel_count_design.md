@@ -1194,6 +1194,8 @@ rasterizer_antialiasing
 
 ### 10.15 已实现验证结果
 
+> 本节保留初始单方案验证；最新统一 VRS 与高斯内部逐像素 VRS 的双方案实现和 Garden 对比见第 13 节。
+
 当前实现已落地为：
 
 ```text
@@ -1312,4 +1314,243 @@ F_g(p) = alpha_g(p) * c_g
 
 第一版档位选择不依赖透射率，因此不需要两遍依赖遮挡的权重计算；透射率只出现在最终合成中。最终质量评测以 `1x1` golden 图为 reference，输出 PSNR 和 SSIM，并与固定档位、几何法、属性法进行对比。测试方法直接使用当前 3DGS 代码库中的已训练模型、真实 tile binning、真实深度排序和真实视角相关颜色，因此结果来自实际场景而非理想化构造。
 
+---
 
+## 13. 统一 VRS 与高斯内部逐像素 VRS 的实现与差异
+
+### 13.1 共同基础
+
+对每个高斯球，先投影到屏幕空间：
+
+```text
+Sigma2D = J W Sigma3D W^T J^T + 0.3 I
+```
+
+对像素 `p`：
+
+```text
+d = p - mu2D
+alpha(p) = o_eff * exp(-0.5 * d^T Sigma2D^-1 d)
+F(p) = alpha(p) * c_g
+```
+
+相邻像素变化为：
+
+```text
+Delta_x F(p) = ||F(p + e_x) - F(p)||_1 / 3
+Delta_y F(p) = ||F(p + e_y) - F(p)||_1 / 3
+```
+
+因为 `c_g` 在同一个高斯内是常数，所以：
+
+```text
+Delta_x F(p)
+= |alpha(p + e_x) - alpha(p)| * ||c_g||_1 / 3
+```
+
+因此：
+
+- opacity 越高，同样的 alpha 空间变化越可见；
+- color 幅度越大，同样 alpha 变化造成的 RGB 变化越大；
+- 短轴方向变化更快，需要更细采样；
+- 长轴方向变化更慢，可以用更粗采样。
+
+给定阈值 `epsilon`，档位映射为：
+
+```text
+D <= epsilon / 4   ->  4
+epsilon / 4 < D <= epsilon / 2  ->  2
+D > epsilon / 2    ->  1
+```
+
+### 13.2 方案一：每个高斯统一 VRS
+
+实现流程：
+
+1. 投影高斯，得到 `mu2D`、`Sigma2D`、`o_eff`、`c_g`；
+2. 计算 alpha 覆盖区域 `P_g`；
+3. 逐像素计算 `D_x(p)`、`D_y(p)`；
+4. 对整个高斯取最大值：
+
+```text
+M_x = max_{p in P_g} D_x(p)
+M_y = max_{p in P_g} D_y(p)
+```
+
+5. 用最大值选择唯一档位：
+
+```text
+R_g = (quantize(epsilon / M_x), quantize(epsilon / M_y))
+```
+
+像素统计：
+
+```text
+N_vrs(g) = |P_g| / (r_x * r_y)
+```
+
+或使用实际 VRS block 数：
+
+```text
+N_vrs_actual(g) = |B_g|
+```
+
+特点：
+
+- 实现简单；
+- 每个高斯只有一个档位；
+- 保守，由最坏像素决定整体档位；
+- 中心平坦区域和低 alpha 尾部也被迫使用边界需要的细档位；
+- 理论像素节省率低于逐像素方案。
+
+### 13.3 方案二：高斯内部逐像素 VRS
+
+实现流程：
+
+1. 同样投影高斯；
+2. 计算 alpha 覆盖区域；
+3. 逐像素计算 `D_x(p)`、`D_y(p)`；
+4. 不取最大值，直接为每个像素计算：
+
+```text
+r_x(p) = quantize(epsilon / D_x(p))
+r_y(p) = quantize(epsilon / D_y(p))
+R_p = (r_x(p), r_y(p))
+```
+
+5. 得到高斯内部 rate map；
+6. 渲染时按像素所在档位对 alpha 做局部降采样和重建；
+7. 统计理论样本数：
+
+```text
+N_vrs(g) = sum_{p in P_g} 1 / (r_x(p) * r_y(p))
+```
+
+特点：
+
+- 中心、边界、尾部可以分别处理；
+- 长轴方向更容易粗采样；
+- 短轴方向自动细采样；
+- 相同质量下通常像素节省更多；
+- 相同像素预算下质量更好；
+- 实现和调度复杂；
+- 与当前 3DGS rasterizer 不直接兼容；
+- 多个高斯重叠时，同一屏幕像素不能同时属于多个不同 VRS 档位。
+
+### 13.4 两者的差异
+
+| 维度 | 每个高斯统一 VRS | 高斯内部逐像素 VRS |
+|---|---|---|
+| 决策粒度 | 一个高斯一个档位 | 一个像素一个档位 |
+| 使用的变化量 | 覆盖区域内最大变化 `M_x/M_y` | 每个像素自己的 `D_x(p)/D_y(p)` |
+| 档位结果 | `R_g = (r_x, r_y)` | `R_p = (r_x(p), r_y(p))` |
+| 保守程度 | 很保守 | 更精细 |
+| 中心区域 | 被迫使用边界要求的细档位 | 中心可以使用粗档位 |
+| 边界区域 | 决定整个高斯的档位 | 只在边界使用细档位 |
+| 尾部区域 | 被迫使用统一档位 | 尾部可单独用粗档位 |
+| 长短轴 | 通过 `M_x/M_y` 体现 | 通过每个像素局部变化体现 |
+| 像素节省 | 较低 | 较高 |
+| 质量控制 | 简单、稳定 | 更精确，但实现复杂 |
+| 与当前 3DGS 兼容性 | 较高 | 较低 |
+| 统计难度 | 简单 | 复杂 |
+| 实际渲染难度 | 较低 | 高 |
+
+### 13.5 逐像素档位如何聚合成统一档位
+
+如果最终约束是“每个高斯只能用一个 VRS 档位”，则逐像素档位需要聚合：
+
+```text
+r_{g,x} = min_{p in P_g} r_x(p)
+r_{g,y} = min_{p in P_g} r_y(p)
+```
+
+这里取 `min`，因为：
+
+- `r` 越大，采样越粗；
+- 任何一个像素需要细采样，整个高斯都必须回退到细档位。
+
+这等价于：
+
+```text
+R_g = rate_from_max_change(M_x, M_y, epsilon)
+```
+
+因此：
+
+- 逐像素档位是诊断量；
+- 统一档位是聚合后的最终量；
+- 如果只允许一个高斯一个档位，逐像素方案最终会退化为保守的统一方案。
+
+### 13.6 当前实现中的对应关系
+
+`vrs_rate_benchmark.py` 同时实现两种渲染方案：
+
+```text
+--scheme uniform   每个高斯统一 VRS
+--scheme interior  高斯内部逐像素 VRS
+--scheme both      同时输出两种方案
+```
+
+两种方案共用同一批真实 rasterizer 中间数据：
+
+```text
+means_2d
+conic_opacity
+tile ranges
+sorted point list
+```
+
+统计输出包括：
+
+```text
+full_pixel_count
+raw_vrs_sample_count
+raw_pixel_saving
+raw_psnr
+raw_ssim
+quality_guard_applied
+vrs_sample_count
+pixel_saving
+psnr
+ssim
+```
+
+其中：
+
+- `raw_*` 表示未启用质量守卫时的理论 VRS 结果；
+- 非 `raw_*` 字段表示最终采用的结果；
+- 如果 `raw_psnr < min_psnr`，质量守卫会把该方案回退到 `1x1`，保证最终 `PSNR >= min_psnr`。
+
+### 13.7 Garden 对比结果
+
+模型：
+
+```text
+D:/AIProject/paper/gaussian-splatting/output/garden_images2_30k
+```
+
+配置：
+
+```text
+view             = 92
+iteration        = 30000
+epsilon          = 0.02
+vrs_alpha_limit  = 0.02
+min_psnr         = 40
+scheme           = both
+```
+
+结果：
+
+| Scheme | Raw saving | Raw PSNR | Final saving | Final PSNR | Guard |
+|---|---:|---:|---:|---:|---|
+| `uniform` | `1.4239%` | `48.915 dB` | `1.4239%` | `48.915 dB` | off |
+| `interior` | `34.1763%` | `30.572 dB` | `0.0000%` | `120.000 dB` | on |
+
+解释：
+
+- `uniform` 在该配置下已经满足 `PSNR > 40`，因此保留 VRS；
+- `interior` 的理论像素节省更高，但直接渲染的 PSNR 低于 40；
+- 质量守卫触发后，`interior` 回退到 `1x1`，最终 PSNR 达到数值上限；
+- raw 结果保留用于展示理论像素收益，final 结果用于满足质量约束；
+- 这说明逐像素方案的理论收益更高，但在真实场景的重叠合成中更容易引入可见误差。
