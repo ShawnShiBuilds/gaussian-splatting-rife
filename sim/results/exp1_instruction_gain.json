@@ -1,0 +1,275 @@
+[
+  {
+    "scene": "bicycle",
+    "num_gaussians": 10000,
+    "num_rays": 484,
+    "bvh_nodes": 6935,
+    "bvh_max_depth": 21,
+    "bvh_build_time_s": 5.511,
+    "load_time_s": 0.967,
+    "backend_a": {
+      "name": "AABB-RTCore",
+      "total_flops": 21405788,
+      "avg_flops_per_ray": 44226.8,
+      "total_bytes": 12438072,
+      "avg_bytes_per_ray": 25698.5,
+      "total_hits": 457,
+      "total_false_positives": 14547,
+      "false_positive_rate": 0.4233,
+      "total_triangles_tested": 212772,
+      "avg_gaussians_tested_per_ray": 31.4,
+      "wall_time_s": 4.903
+    },
+    "backend_b": {
+      "name": "GaussRT-Core",
+      "total_flops": 2210242,
+      "avg_flops_per_ray": 4566.6,
+      "total_bytes": 4413528,
+      "avg_bytes_per_ray": 9118.9,
+      "total_hits": 2846,
+      "total_false_positives": 0,
+      "false_positive_rate": 0.0,
+      "avg_gaussians_tested_per_ray": 71.01,
+      "wall_time_s": 0.498
+    },
+    "gain": {
+      "flop_reduction": 9.68,
+      "bandwidth_reduction": 2.82,
+      "false_positive_eliminated": 14547
+    }
+  },
+  {
+    "scene": "bonsai",
+    "num_gaussians": 10000,
+    "num_rays": 484,
+    "bvh_nodes": 6827,
+    "bvh_max_depth": 19,
+    "bvh_build_time_s": 6.268,
+    "load_time_s": 0.924,
+    "backend_a": {
+      "name": "AABB-RTCore",
+      "total_flops": 711540,
+      "avg_flops_per_ray": 1470.1,
+      "total_bytes": 609368,
+      "avg_bytes_per_ray": 1259.0,
+      "total_hits": 9,
+      "total_false_positives": 588,
+      "false_positive_rate": 0.5095,
+      "total_triangles_tested": 6090,
+      "avg_gaussians_tested_per_ray": 0.9,
+      "wall_time_s": 0.189
+    },
+    "backend_b": {
+      "name": "GaussRT-Core",
+      "total_flops": 159495,
+      "avg_flops_per_ray": 329.5,
+      "total_bytes": 379688,
+      "avg_bytes_per_ray": 784.5,
+      "total_hits": 117,
+      "total_false_positives": 0,
+      "false_positive_rate": 0.0,
+      "avg_gaussians_tested_per_ray": 2.38,
+      "wall_time_s": 0.04
+    },
+    "gain": {
+      "flop_reduction": 4.46,
+      "bandwidth_reduction": 1.6,
+      "false_positive_eliminated": 588
+    }
+  },
+  {
+    "scene": "counter",
+    "num_gaussians": 10000,
+    "num_rays": 484,
+    "bvh_nodes": 6915,
+    "bvh_max_depth": 18,
+    "bvh_build_time_s": 5.709,
+    "load_time_s": 1.098,
+    "backend_a": {
+      "name": "AABB-RTCore",
+      "total_flops": 5799988,
+      "avg_flops_per_ray": 11983.4,
+      "total_bytes": 3522216,
+      "avg_bytes_per_ray": 7277.3,
+      "total_hits": 188,
+      "total_false_positives": 4751,
+      "false_positive_rate": 0.497,
+      "total_triangles_tested": 56672,
+      "avg_gaussians_tested_per_ray": 8.36,
+      "wall_time_s": 1.347
+    },
+    "backend_b": {
+      "name": "GaussRT-Core",
+      "total_flops": 676072,
+      "avg_flops_per_ray": 1396.8,
+      "total_bytes": 1384872,
+      "avg_bytes_per_ray": 2861.3,
+      "total_hits": 1141,
+      "total_false_positives": 0,
+      "false_positive_rate": 0.0,
+      "avg_gaussians_tested_per_ray": 19.75,
+      "wall_time_s": 0.154
+    },
+    "gain": {
+      "flop_reduction": 8.58,
+      "bandwidth_reduction": 2.54,
+      "false_positive_eliminated": 4751
+    }
+  },
+  {
+    "scene": "garden",
+    "num_gaussians": 10000,
+    "num_rays": 484,
+    "bvh_nodes": 6929,
+    "bvh_max_depth": 18,
+    "bvh_build_time_s": 6.122,
+    "load_time_s": 1.015,
+    "backend_a": {
+      "name": "AABB-RTCore",
+      "total_flops": 6970744,
+      "avg_flops_per_ray": 14402.4,
+      "total_bytes": 4377056,
+      "avg_bytes_per_ray": 9043.5,
+      "total_hits": 267,
+      "total_false_positives": 5562,
+      "false_positive_rate": 0.4574,
+      "total_triangles_tested": 67410,
+      "avg_gaussians_tested_per_ray": 9.95,
+      "wall_time_s": 1.982
+    },
+    "backend_b": {
+      "name": "GaussRT-Core",
+      "total_flops": 872759,
+      "avg_flops_per_ray": 1803.2,
+      "total_bytes": 1834736,
+      "avg_bytes_per_ray": 3790.8,
+      "total_hits": 1153,
+      "total_false_positives": 0,
+      "false_positive_rate": 0.0,
+      "avg_gaussians_tested_per_ray": 25.13,
+      "wall_time_s": 0.218
+    },
+    "gain": {
+      "flop_reduction": 7.99,
+      "bandwidth_reduction": 2.39,
+      "false_positive_eliminated": 5562
+    }
+  },
+  {
+    "scene": "kitchen",
+    "num_gaussians": 10000,
+    "num_rays": 484,
+    "bvh_nodes": 6851,
+    "bvh_max_depth": 18,
+    "bvh_build_time_s": 6.511,
+    "load_time_s": 1.246,
+    "backend_a": {
+      "name": "AABB-RTCore",
+      "total_flops": 3303824,
+      "avg_flops_per_ray": 6826.1,
+      "total_bytes": 2113648,
+      "avg_bytes_per_ray": 4367.0,
+      "total_hits": 158,
+      "total_false_positives": 3068,
+      "false_positive_rate": 0.5057,
+      "total_triangles_tested": 31626,
+      "avg_gaussians_tested_per_ray": 4.67,
+      "wall_time_s": 0.943
+    },
+    "backend_b": {
+      "name": "GaussRT-Core",
+      "total_flops": 437271,
+      "avg_flops_per_ray": 903.5,
+      "total_bytes": 920896,
+      "avg_bytes_per_ray": 1902.7,
+      "total_hits": 750,
+      "total_false_positives": 0,
+      "false_positive_rate": 0.0,
+      "avg_gaussians_tested_per_ray": 12.54,
+      "wall_time_s": 0.113
+    },
+    "gain": {
+      "flop_reduction": 7.56,
+      "bandwidth_reduction": 2.3,
+      "false_positive_eliminated": 3068
+    }
+  },
+  {
+    "scene": "room",
+    "num_gaussians": 10000,
+    "num_rays": 484,
+    "bvh_nodes": 6909,
+    "bvh_max_depth": 18,
+    "bvh_build_time_s": 6.544,
+    "load_time_s": 1.068,
+    "backend_a": {
+      "name": "AABB-RTCore",
+      "total_flops": 10639988,
+      "avg_flops_per_ray": 21983.4,
+      "total_bytes": 6727416,
+      "avg_bytes_per_ray": 13899.6,
+      "total_hits": 1035,
+      "total_false_positives": 8304,
+      "false_positive_rate": 0.3815,
+      "total_triangles_tested": 102424,
+      "avg_gaussians_tested_per_ray": 15.12,
+      "wall_time_s": 3.07
+    },
+    "backend_b": {
+      "name": "GaussRT-Core",
+      "total_flops": 1381056,
+      "avg_flops_per_ray": 2853.4,
+      "total_bytes": 2864568,
+      "avg_bytes_per_ray": 5918.5,
+      "total_hits": 2566,
+      "total_false_positives": 0,
+      "false_positive_rate": 0.0,
+      "avg_gaussians_tested_per_ray": 44.98,
+      "wall_time_s": 0.267
+    },
+    "gain": {
+      "flop_reduction": 7.7,
+      "bandwidth_reduction": 2.35,
+      "false_positive_eliminated": 8304
+    }
+  },
+  {
+    "scene": "stump",
+    "num_gaussians": 10000,
+    "num_rays": 484,
+    "bvh_nodes": 6901,
+    "bvh_max_depth": 19,
+    "bvh_build_time_s": 6.934,
+    "load_time_s": 1.013,
+    "backend_a": {
+      "name": "AABB-RTCore",
+      "total_flops": 22633708,
+      "avg_flops_per_ray": 46763.9,
+      "total_bytes": 12828856,
+      "avg_bytes_per_ray": 26505.9,
+      "total_hits": 824,
+      "total_false_positives": 21451,
+      "false_positive_rate": 0.6309,
+      "total_triangles_tested": 224980,
+      "avg_gaussians_tested_per_ray": 33.2,
+      "wall_time_s": 5.302
+    },
+    "backend_b": {
+      "name": "GaussRT-Core",
+      "total_flops": 2253058,
+      "avg_flops_per_ray": 4655.1,
+      "total_bytes": 4343896,
+      "avg_bytes_per_ray": 8975.0,
+      "total_hits": 5214,
+      "total_false_positives": 0,
+      "false_positive_rate": 0.0,
+      "avg_gaussians_tested_per_ray": 70.25,
+      "wall_time_s": 0.478
+    },
+    "gain": {
+      "flop_reduction": 10.05,
+      "bandwidth_reduction": 2.95,
+      "false_positive_eliminated": 21451
+    }
+  }
+]
