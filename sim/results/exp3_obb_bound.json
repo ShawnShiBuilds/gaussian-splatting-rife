@@ -1,0 +1,86 @@
+{
+  "per_ray_avg": {
+    "node_tests": 1635.7,
+    "gauss_tests": 552.1,
+    "loose_aabb_pass": 226.4,
+    "tight_aabb_pass": 189.1,
+    "obb_pass": 71.3,
+    "obb_pass_tight": 68.6,
+    "analytic_hits": 47.6
+  },
+  "flops": {
+    "shared_per_ray": 26253.5,
+    "a14": {
+      "leaf": 125412.8,
+      "total": 151666.3,
+      "gain_vs_b": 4.34
+    },
+    "a_obb_tri_tight": {
+      "leaf": 105755.1,
+      "total": 132008.5,
+      "gain_vs_b": 3.78
+    },
+    "a_obb_ana_tight": {
+      "leaf": 10827.1,
+      "total": 37080.6,
+      "gain_vs_b": 1.06
+    },
+    "a_obb_ana_loose": {
+      "leaf": 12748.1,
+      "total": 39001.6,
+      "gain_vs_b": 1.12
+    },
+    "b": {
+      "leaf": 8705.5,
+      "total": 34959.0
+    }
+  },
+  "per_ray_gain_aobt_vs_b": {
+    "mean": 1.06,
+    "p10": 1.04,
+    "p50": 1.06,
+    "p90": 1.07
+  },
+  "quality": {
+    "obb_fp_rate_tight": 0.3058,
+    "t_err_rel_mean": 0.0054,
+    "t_err_rel_p50": 0.0012,
+    "t_err_rel_p90": 0.0113,
+    "t_err_rel_max": 0.7628,
+    "t_err_samples": 810067
+  },
+  "bytes": {
+    "a14": {
+      "per_ray": 173001.4,
+      "gain_vs_b": 2.36
+    },
+    "a_obb": {
+      "per_ray": 77695.2,
+      "gain_vs_b": 1.06
+    },
+    "b": {
+      "per_ray": 73156.8
+    }
+  },
+  "scene": "garden",
+  "num_gaussians": 439929,
+  "num_rays": 17010,
+  "ray_grid_step": 32,
+  "camera": {
+    "id": 0,
+    "img_name": "DSC07956.JPG"
+  },
+  "flop_constants": {
+    "ray_aabb": 12,
+    "ray_triangle": 46,
+    "density_eval": 20,
+    "analytic_gaussian": 41,
+    "ray_obb": 50,
+    "tris_per_obb": 12
+  },
+  "hits_per_ray": {
+    "mean": 47.62,
+    "median": 38.0,
+    "max": 284
+  }
+}
