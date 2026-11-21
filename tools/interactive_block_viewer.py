@@ -59,9 +59,13 @@ BLOCK_COLORS: Tuple[Tuple[int, int, int], ...] = (
 
 # Bottom square, top square, vertical edges.
 BOX_EDGES: Tuple[Tuple[int, int], ...] = (
-    (0, 1), (1, 2), (2, 3), (3, 0),
-    (4, 5), (5, 6), (6, 7), (7, 4),
-    (0, 4), (1, 5), (2, 6), (3, 7),
+    (0, 1), (0, 2), (0, 4),
+    (1, 3), (1, 5),
+    (2, 3), (2, 6),
+    (3, 7),
+    (4, 5), (4, 6),
+    (5, 7),
+    (6, 7),
 )
 
 
@@ -213,15 +217,22 @@ def effective_camera_size(entry: Dict[str, object], resolution: object) -> Tuple
 
 
 def aabb_corner_array(blocks: Sequence[GaussianBlock]) -> np.ndarray:
-    """Convert blocks to an (N, 8, 3) corner array."""
+    """Convert blocks to an (N, 8, 3) cube-corner array.
+
+    Corner indices are binary x/y/z masks, matching ``BOX_EDGES``:
+    0=(min,min,min), 1=(max,min,min), 2=(max,max,min),
+    3=(min,max,min), 4=(min,min,max), 5=(max,min,max),
+    6=(max,max,max), 7=(min,max,max).
+    """
     corners = np.empty((len(blocks), 8, 3), dtype=np.float64)
     for index, block in enumerate(blocks):
         lower = np.asarray(block.aabb_min)
         upper = np.asarray(block.aabb_max)
-        for k, z in enumerate((lower[2], upper[2])):
-            for j, y in enumerate((lower[1], upper[1])):
-                for i, x in enumerate((lower[0], upper[0])):
-                    corners[index, 4 * k + 2 * j + i] = (x, y, z)
+        for corner_index in range(8):
+            x = upper[0] if corner_index & 1 else lower[0]
+            y = upper[1] if corner_index & 2 else lower[1]
+            z = upper[2] if corner_index & 4 else lower[2]
+            corners[index, corner_index] = (x, y, z)
     return corners
 
 
@@ -671,8 +682,17 @@ class InteractiveBlockViewer(tk.Tk):
                 ):
                     continue
                 color = BLOCK_COLORS[block_index % len(BLOCK_COLORS)]
-                points = pixels.astype(np.int32).reshape((-1, 1, 2))
-                cv2.polylines(overlay, [points], True, color, self.line_width.get(), cv2.LINE_AA)
+                points = pixels.astype(np.int32)
+                line_width = self.line_width.get()
+                for first, second in BOX_EDGES:
+                    cv2.line(
+                        overlay,
+                        (int(points[first][0]), int(points[first][1])),
+                        (int(points[second][0]), int(points[second][1])),
+                        color,
+                        line_width,
+                        cv2.LINE_AA,
+                    )
                 drawn += 1
             alpha = float(self.line_alpha.get())
             frame = cv2.addWeighted(frame, 1.0 - alpha, overlay, alpha, 0.0)

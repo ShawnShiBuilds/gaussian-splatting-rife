@@ -1,4 +1,4 @@
-﻿import math
+import math
 import sys
 import unittest
 from pathlib import Path
@@ -7,7 +7,14 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tools.interactive_block_viewer import CameraState, effective_camera_size, parse_selection
+from utils.morton_blocks import GaussianBlock
+from tools.interactive_block_viewer import (
+    BOX_EDGES,
+    CameraState,
+    aabb_corner_array,
+    effective_camera_size,
+    parse_selection,
+)
 
 
 class TestSelection(unittest.TestCase):
@@ -49,9 +56,6 @@ class TestCameraState(unittest.TestCase):
         homogeneous = np.asarray([0.0, 0.0, 1.0, 1.0]) @ transform
         np.testing.assert_allclose(homogeneous[:3], [0.0, 0.0, 1.0], atol=1e-12)
 
-        homogeneous = np.asarray([0.0, 0.0, 1.0, 1.0]) @ transform
-        np.testing.assert_allclose(homogeneous[:3], [0.0, 0.0, 1.0], atol=1e-12)
-
     def test_move_translates_forward_and_left(self):
         state = CameraState(
             target=np.asarray([0.0, 0.0, 0.0]),
@@ -65,6 +69,45 @@ class TestCameraState(unittest.TestCase):
         np.testing.assert_allclose(state.target, [-3.0, 0.0, 2.0], atol=1e-12)
 
 
+class TestAabbWireframe(unittest.TestCase):
+    def test_corner_order_is_binary_xyz(self):
+        block = GaussianBlock(
+            index=0,
+            begin=0,
+            end=1,
+            aabb_min=(0.0, 0.0, 0.0),
+            aabb_max=(1.0, 2.0, 3.0),
+        )
+        corners = aabb_corner_array([block])[0]
+        expected = np.asarray(
+            [
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 2.0, 0.0],
+                [1.0, 2.0, 0.0],
+                [0.0, 0.0, 3.0],
+                [1.0, 0.0, 3.0],
+                [0.0, 2.0, 3.0],
+                [1.0, 2.0, 3.0],
+            ]
+        )
+        np.testing.assert_allclose(corners, expected, atol=0.0)
+
+    def test_box_edges_are_the_twelve_cube_edges(self):
+        self.assertEqual(len(BOX_EDGES), 12)
+        self.assertEqual(len(set(BOX_EDGES)), 12)
+        expected = {
+            (first, second)
+            for first in range(8)
+            for second in range(first + 1, 8)
+            if bin(first ^ second).count("1") == 1
+        }
+        actual = {
+            tuple(sorted(edge))
+            for edge in BOX_EDGES
+        }
+        self.assertEqual(actual, expected)
+
 class TestEffectiveSize(unittest.TestCase):
     def test_training_resolution_rule(self):
         entry = {"width": 4946, "height": 3286}
@@ -75,4 +118,3 @@ class TestEffectiveSize(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

@@ -15,7 +15,7 @@ For a selected model and camera, the utility:
 4. Splits the sorted storage into fixed-size, memory-contiguous blocks.
 5. Computes each block's conservative world-space AABB.
 6. Projects each AABB's eight corners to the selected camera.
-7. Draws the 12 box edges with a repeating 12-color palette.
+7. Draws the 12 actual cube edges with a repeating 12-color palette.
 
 The AABB is not just a bounding box of Gaussian centers. Each center is expanded
 by the requested sigma-level support of its oriented ellipsoid. With the default
