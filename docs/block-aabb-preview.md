@@ -25,7 +25,66 @@ normal 3DGS rasterizer.
 The base render is saved as `render.png`, the overlaid preview as
 `block_preview.png`, and block metadata as `blocks.json`.
 
+## Real-time interactive viewer
+
+`tools/interactive_block_viewer.py` is the real-time version. It renders each
+frame through the Python extension built from
+`submodules/diff-gaussian-rasterization`, then overlays the projected block
+AABBs with OpenCV. It does not use the SIBR C++ viewer or a separate renderer.
+
+Start it with the Windows launcher or with a trained model directory:
+
+```powershell
+.\gs_block_viewer.bat output\bicycle_images_30k_view0_every100_20260824 --block_size 1024
+```
+
+Or directly:
+
+```powershell
+D:\AIProject\envs\gaussian_splatting\python.exe tools\interactive_block_viewer.py `
+  output\bicycle_images_30k_view0_every100_20260824 `
+  --block_size 1024 `
+  --width 1280
+```
+
+The viewer supports:
+
+- left-drag orbit, right-drag pan, wheel zoom, and `R` to reset;
+- an interactive block-size slider;
+- an interactive AABB sigma slider;
+- line width and alpha controls;
+- block selection with `all` or `0,3-5`;
+- prev/next buttons for cameras recorded in `cameras.json`;
+- a snapshot button that writes `render.png`, `block_preview.png`, and
+  `blocks.json` beneath `<model>/block_preview_interactive`.
+
+For CI-style validation without opening a window:
+
+```powershell
+.\gs_block_viewer.bat output\bicycle_images_30k_view0_every100_20260824 --block_size 1024
+```
+
+Or directly:
+
+```powershell
+D:\AIProject\envs\gaussian_splatting\python.exe tools\interactive_block_viewer.py --self-test
+D:\AIProject\envs\gaussian_splatting\python.exe tools\interactive_block_viewer.py `
+  output\bicycle_images_30k_view0_every100_20260824 --width 960 --smoke
+```
+
+The viewer computes Morton order and Gaussian ellipsoid support once, then rebuilds block ranges quickly when the block-size or sigma slider changes.
+
+The smoke command loads the newest PLY, builds blocks, renders one frame, and
+exits. On the local bicycle model this took about 42 ms for a 960x638 CUDA
+rasterization, excluding Python startup and PLY loading.
+
 ## Basic usage
+
+```powershell
+.\gs_block_viewer.bat output\bicycle_images_30k_view0_every100_20260824 --block_size 1024
+```
+
+Or directly:
 
 ```powershell
 D:\AIProject\envs\gaussian_splatting\python.exe render_block_preview.py `
@@ -109,5 +168,4 @@ The preview highlights the two roles that should remain separate in a renderer:
 Therefore the wireframes are useful for judging whether a proposed block size
 creates spatially compact, cache-friendly regions. They are not a replacement
 for the rasterizer's depth order.
-
 
