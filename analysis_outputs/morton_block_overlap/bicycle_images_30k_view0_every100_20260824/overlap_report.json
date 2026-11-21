@@ -1,0 +1,298 @@
+{
+  "schema_version": 1,
+  "ply_path": "D:\\AIProject\\paper\\gaussian-splatting\\output\\bicycle_images_30k_view0_every100_20260824\\point_cloud\\iteration_7000\\point_cloud.ply",
+  "gaussian_count": 3016168,
+  "morton_bits": 21,
+  "block_sizes": [
+    2048,
+    4096,
+    8192,
+    16384,
+    32768,
+    65536,
+    131072,
+    262144,
+    524288,
+    1048576,
+    2097152
+  ],
+  "aabb_definition": "Gaussian centers only; no ellipsoid sigma expansion",
+  "overlap_definition": {
+    "pair_metric": "strict positive-volume AABB intersection",
+    "pair_volume_ratio": "sum(pair overlap volumes) / sum(block volumes)",
+    "block_overlap_ratio": "sum(pair overlaps involving block) / block volume",
+    "partner_count": "number of other blocks with positive-volume overlap",
+    "note": "Pairwise metrics intentionally do not collapse higher-order intersections."
+  },
+  "gaussians": 3016168,
+  "bits": 21,
+  "bbox_min": [
+    -67.05859375,
+    -39.238826751708984,
+    -63.5493049621582
+  ],
+  "bbox_max": [
+    53.67533493041992,
+    14.9060640335083,
+    87.24443054199219
+  ],
+  "unique_codes": 3015895,
+  "summary_csv": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\morton_block_overlap\\bicycle_images_30k_view0_every100_20260824\\summary.csv",
+  "block_csvs": {
+    "2048": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\morton_block_overlap\\bicycle_images_30k_view0_every100_20260824\\blocks_2048.csv",
+    "4096": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\morton_block_overlap\\bicycle_images_30k_view0_every100_20260824\\blocks_4096.csv",
+    "8192": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\morton_block_overlap\\bicycle_images_30k_view0_every100_20260824\\blocks_8192.csv",
+    "16384": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\morton_block_overlap\\bicycle_images_30k_view0_every100_20260824\\blocks_16384.csv",
+    "32768": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\morton_block_overlap\\bicycle_images_30k_view0_every100_20260824\\blocks_32768.csv",
+    "65536": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\morton_block_overlap\\bicycle_images_30k_view0_every100_20260824\\blocks_65536.csv",
+    "131072": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\morton_block_overlap\\bicycle_images_30k_view0_every100_20260824\\blocks_131072.csv",
+    "262144": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\morton_block_overlap\\bicycle_images_30k_view0_every100_20260824\\blocks_262144.csv",
+    "524288": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\morton_block_overlap\\bicycle_images_30k_view0_every100_20260824\\blocks_524288.csv",
+    "1048576": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\morton_block_overlap\\bicycle_images_30k_view0_every100_20260824\\blocks_1048576.csv",
+    "2097152": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\morton_block_overlap\\bicycle_images_30k_view0_every100_20260824\\blocks_2097152.csv"
+  },
+  "results": [
+    {
+      "block_size": 2048,
+      "block_count": 1473,
+      "zero_volume_block_count": 0,
+      "possible_pairs": 1084128,
+      "overlapping_pair_count": 13676,
+      "overlapping_pair_ratio": 0.012614746598187667,
+      "overlapping_block_count": 1473,
+      "overlapping_block_ratio": 1.0,
+      "mean_overlap_partner_count": 18.56890699253225,
+      "max_overlap_partner_count": 1133,
+      "total_block_volume": 1021158.4373256098,
+      "pairwise_overlap_volume": 1202591.5507043572,
+      "pairwise_overlap_volume_ratio": 1.1776738131390427,
+      "mean_block_overlap_ratio": 8.188520979710079,
+      "max_block_overlap_ratio": 16.456240824793323,
+      "max_pair_overlap_ratio": 1.0,
+      "strongest_pair": [
+        0,
+        2
+      ]
+    },
+    {
+      "block_size": 4096,
+      "block_count": 737,
+      "zero_volume_block_count": 0,
+      "possible_pairs": 271216,
+      "overlapping_pair_count": 6479,
+      "overlapping_pair_ratio": 0.02388870863075925,
+      "overlapping_block_count": 737,
+      "overlapping_block_ratio": 1.0,
+      "mean_overlap_partner_count": 17.582089552238806,
+      "max_overlap_partner_count": 587,
+      "total_block_volume": 1076910.0518775291,
+      "pairwise_overlap_volume": 1208399.2034648051,
+      "pairwise_overlap_volume_ratio": 1.1220985460745143,
+      "mean_block_overlap_ratio": 7.745150423977101,
+      "max_block_overlap_ratio": 12.975237483926845,
+      "max_pair_overlap_ratio": 1.0,
+      "strongest_pair": [
+        1,
+        650
+      ]
+    },
+    {
+      "block_size": 8192,
+      "block_count": 369,
+      "zero_volume_block_count": 0,
+      "possible_pairs": 67896,
+      "overlapping_pair_count": 3143,
+      "overlapping_pair_ratio": 0.046291386826911744,
+      "overlapping_block_count": 369,
+      "overlapping_block_ratio": 1.0,
+      "mean_overlap_partner_count": 17.035230352303522,
+      "max_overlap_partner_count": 325,
+      "total_block_volume": 1135792.8144654986,
+      "pairwise_overlap_volume": 1183199.7917533913,
+      "pairwise_overlap_volume_ratio": 1.0417391065378436,
+      "mean_block_overlap_ratio": 7.6550836777473314,
+      "max_block_overlap_ratio": 12.715468052920892,
+      "max_pair_overlap_ratio": 1.0,
+      "strongest_pair": [
+        2,
+        4
+      ]
+    },
+    {
+      "block_size": 16384,
+      "block_count": 185,
+      "zero_volume_block_count": 0,
+      "possible_pairs": 17020,
+      "overlapping_pair_count": 1443,
+      "overlapping_pair_ratio": 0.08478260869565217,
+      "overlapping_block_count": 185,
+      "overlapping_block_ratio": 1.0,
+      "mean_overlap_partner_count": 15.6,
+      "max_overlap_partner_count": 162,
+      "total_block_volume": 1226821.5772690303,
+      "pairwise_overlap_volume": 1189214.6325908096,
+      "pairwise_overlap_volume_ratio": 0.9693460358254086,
+      "mean_block_overlap_ratio": 6.948721991471027,
+      "max_block_overlap_ratio": 11.698880600403575,
+      "max_pair_overlap_ratio": 1.0,
+      "strongest_pair": [
+        1,
+        2
+      ]
+    },
+    {
+      "block_size": 32768,
+      "block_count": 93,
+      "zero_volume_block_count": 0,
+      "possible_pairs": 4278,
+      "overlapping_pair_count": 665,
+      "overlapping_pair_ratio": 0.15544647031323047,
+      "overlapping_block_count": 93,
+      "overlapping_block_ratio": 1.0,
+      "mean_overlap_partner_count": 14.301075268817204,
+      "max_overlap_partner_count": 81,
+      "total_block_volume": 1293351.258711727,
+      "pairwise_overlap_volume": 1110132.1860603506,
+      "pairwise_overlap_volume_ratio": 0.8583377319832849,
+      "mean_block_overlap_ratio": 6.583686979318253,
+      "max_block_overlap_ratio": 11.151210926732318,
+      "max_pair_overlap_ratio": 1.0,
+      "strongest_pair": [
+        0,
+        2
+      ]
+    },
+    {
+      "block_size": 65536,
+      "block_count": 47,
+      "zero_volume_block_count": 0,
+      "possible_pairs": 1081,
+      "overlapping_pair_count": 274,
+      "overlapping_pair_ratio": 0.2534690101757632,
+      "overlapping_block_count": 47,
+      "overlapping_block_ratio": 1.0,
+      "mean_overlap_partner_count": 11.659574468085106,
+      "max_overlap_partner_count": 40,
+      "total_block_volume": 1346168.047777083,
+      "pairwise_overlap_volume": 980755.5237411136,
+      "pairwise_overlap_volume_ratio": 0.7285535601299018,
+      "mean_block_overlap_ratio": 5.477276424231166,
+      "max_block_overlap_ratio": 9.998929342279297,
+      "max_pair_overlap_ratio": 1.0,
+      "strongest_pair": [
+        0,
+        1
+      ]
+    },
+    {
+      "block_size": 131072,
+      "block_count": 24,
+      "zero_volume_block_count": 0,
+      "possible_pairs": 276,
+      "overlapping_pair_count": 114,
+      "overlapping_pair_ratio": 0.41304347826086957,
+      "overlapping_block_count": 24,
+      "overlapping_block_ratio": 1.0,
+      "mean_overlap_partner_count": 9.5,
+      "max_overlap_partner_count": 21,
+      "total_block_volume": 1304598.8699500267,
+      "pairwise_overlap_volume": 766097.5466930843,
+      "pairwise_overlap_volume_ratio": 0.587228430392884,
+      "mean_block_overlap_ratio": 4.471033774088201,
+      "max_block_overlap_ratio": 8.476724317835947,
+      "max_pair_overlap_ratio": 1.0,
+      "strongest_pair": [
+        0,
+        1
+      ]
+    },
+    {
+      "block_size": 262144,
+      "block_count": 12,
+      "zero_volume_block_count": 0,
+      "possible_pairs": 66,
+      "overlapping_pair_count": 43,
+      "overlapping_pair_ratio": 0.6515151515151515,
+      "overlapping_block_count": 12,
+      "overlapping_block_ratio": 1.0,
+      "mean_overlap_partner_count": 7.166666666666667,
+      "max_overlap_partner_count": 11,
+      "total_block_volume": 1149364.555762936,
+      "pairwise_overlap_volume": 490219.6417371256,
+      "pairwise_overlap_volume_ratio": 0.4265136237925164,
+      "mean_block_overlap_ratio": 3.3980034446415357,
+      "max_block_overlap_ratio": 6.4999838824902,
+      "max_pair_overlap_ratio": 1.0,
+      "strongest_pair": [
+        0,
+        3
+      ]
+    },
+    {
+      "block_size": 524288,
+      "block_count": 6,
+      "zero_volume_block_count": 0,
+      "possible_pairs": 15,
+      "overlapping_pair_count": 15,
+      "overlapping_pair_ratio": 1.0,
+      "overlapping_block_count": 6,
+      "overlapping_block_ratio": 1.0,
+      "mean_overlap_partner_count": 5.0,
+      "max_overlap_partner_count": 5,
+      "total_block_volume": 1104898.5302766012,
+      "pairwise_overlap_volume": 400303.6793998697,
+      "pairwise_overlap_volume_ratio": 0.36229904233799404,
+      "mean_block_overlap_ratio": 2.318724112526469,
+      "max_block_overlap_ratio": 4.999986485520097,
+      "max_pair_overlap_ratio": 1.0,
+      "strongest_pair": [
+        0,
+        2
+      ]
+    },
+    {
+      "block_size": 1048576,
+      "block_count": 3,
+      "zero_volume_block_count": 0,
+      "possible_pairs": 3,
+      "overlapping_pair_count": 3,
+      "overlapping_pair_ratio": 1.0,
+      "overlapping_block_count": 3,
+      "overlapping_block_ratio": 1.0,
+      "mean_overlap_partner_count": 2.0,
+      "max_overlap_partner_count": 2,
+      "total_block_volume": 1113507.5014165293,
+      "pairwise_overlap_volume": 211646.2876622335,
+      "pairwise_overlap_volume_ratio": 0.1900717214684152,
+      "mean_block_overlap_ratio": 0.9222142796459316,
+      "max_block_overlap_ratio": 2.0,
+      "max_pair_overlap_ratio": 1.0,
+      "strongest_pair": [
+        0,
+        1
+      ]
+    },
+    {
+      "block_size": 2097152,
+      "block_count": 2,
+      "zero_volume_block_count": 0,
+      "possible_pairs": 1,
+      "overlapping_pair_count": 1,
+      "overlapping_pair_ratio": 1.0,
+      "overlapping_block_count": 2,
+      "overlapping_block_ratio": 1.0,
+      "mean_overlap_partner_count": 1.0,
+      "max_overlap_partner_count": 1,
+      "total_block_volume": 1106263.5763970232,
+      "pairwise_overlap_volume": 197158.43762322157,
+      "pairwise_overlap_volume_ratio": 0.17822012929806888,
+      "mean_block_overlap_ratio": 0.36973668597999554,
+      "max_block_overlap_ratio": 0.43985214074056356,
+      "max_pair_overlap_ratio": 0.43985214074056356,
+      "strongest_pair": [
+        0,
+        1
+      ]
+    }
+  ]
+}

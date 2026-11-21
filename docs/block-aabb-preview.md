@@ -166,6 +166,11 @@ or fails projection. This intentionally avoids misleading wireframes for boxes
 that straddle the near plane. Blocks whose projected boxes are completely far
 outside the image are also skipped.
 
+## Related overlap analysis
+
+For a center-only overlap study over block sizes from 2,048 through 2,097,152,
+see `docs/morton-block-overlap.md`.
+
 ## Design notes
 
 The preview highlights the two roles that should remain separate in a renderer:
@@ -176,4 +181,5 @@ The preview highlights the two roles that should remain separate in a renderer:
 Therefore the wireframes are useful for judging whether a proposed block size
 creates spatially compact, cache-friendly regions. They are not a replacement
 for the rasterizer's depth order.
+
 
