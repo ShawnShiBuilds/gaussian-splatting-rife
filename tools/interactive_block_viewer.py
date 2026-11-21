@@ -398,16 +398,27 @@ class InteractiveBlockViewer(tk.Tk):
         self._update_camera_label()
 
         tk.Label(panel, text="Block size (Gaussians)").grid(row=2, column=0, sticky="w", pady=(10, 0))
+        # Match the overlap-analysis range: every power of two through 2^21.
+        block_sizes = [2**power for power in range(6, 22)]
+        self.block_sizes = block_sizes
+        try:
+            selected_size = min(
+                (size for size in block_sizes if size >= self.block_size),
+                default=block_sizes[-1],
+            )
+        except ValueError:
+            selected_size = block_sizes[-1]
+        self.block_size = selected_size
         self.block_size_scale = tk.Scale(
             panel,
-            from_=64,
-            to=8192,
-            resolution=64,
+            from_=0,
+            to=len(block_sizes) - 1,
+            resolution=1,
             orient="horizontal",
-            variable=tk.IntVar(value=self.block_size),
+            label=self._block_size_label(selected_size),
             command=lambda value: self._queue_block_size(value),
         )
-        self.block_size_scale.set(self.block_size)
+        self.block_size_scale.set(block_sizes.index(selected_size))
         self.block_size_scale.grid(row=3, column=0, columnspan=2, sticky="ew")
         self.block_size_scale.bind("<ButtonRelease-1>", lambda event: self._apply_block_size())
 
@@ -547,11 +558,18 @@ class InteractiveBlockViewer(tk.Tk):
         name = str(self.cameras[self.camera_index].get("img_name", f"camera {self.camera_index}"))
         self.camera_label.config(text=f"{self.camera_index}: {name[:20]}")
 
-    def _queue_block_size(self, value: object) -> None:
+    def _block_size_label(self, size: int) -> str:
+        return f"{size:,} Gaussians"
+
+    def _queue_block_size(self, scale_index: object) -> None:
         try:
-            self.block_size = max(1, int(float(value)))
+            index = int(scale_index)
         except (TypeError, ValueError):
             return
+        if not 0 <= index < len(self.block_sizes):
+            return
+        self.block_size = self.block_sizes[index]
+        self.block_size_scale.config(label=self._block_size_label(self.block_size))
 
     def _queue_sigma(self, value: object) -> None:
         try:

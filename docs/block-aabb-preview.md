@@ -1,4 +1,4 @@
-﻿# Morton-block AABB rendering preview
+# Morton-block AABB rendering preview
 
 `render_block_preview.py` renders a trained 3D Gaussian Splatting view and overlays
 the world-space axis-aligned bounding boxes (AABBs) of contiguous Morton blocks.
@@ -51,7 +51,7 @@ The viewer supports:
 
 - left-drag orbit, right-drag pan, wheel zoom, and `R` to reset;
 - continuous `W`/`S` forward/backward and `A`/`D` left/right movement;
-- an interactive block-size slider;
+- an interactive block-size slider covering every power of two from 64 through 2,097,152;
 - an interactive AABB sigma slider;
 - line width and alpha controls;
 - block selection with `all` or `0,3-5`;
@@ -181,5 +181,3 @@ The preview highlights the two roles that should remain separate in a renderer:
 Therefore the wireframes are useful for judging whether a proposed block size
 creates spatially compact, cache-friendly regions. They are not a replacement
 for the rasterizer's depth order.
-
-
