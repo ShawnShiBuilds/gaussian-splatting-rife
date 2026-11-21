@@ -33,6 +33,7 @@ import tkinter as tk
 from diff_gaussian_rasterization import GaussianRasterizationSettings, GaussianRasterizer
 from scene.gaussian_model import GaussianModel
 from utils.graphics_utils import focal2fov, getProjectionMatrix
+from tools.reorder_ply_morton import reorder_ply_file
 from utils.morton_blocks import (
     DEFAULT_MORTON_BITS,
     GaussianBlock,
@@ -130,6 +131,20 @@ class CameraState:
 
     def zoom(self, factor: float) -> None:
         self.distance = float(np.clip(self.distance * factor, 0.02, 1.0e6))
+
+    def move(self, forward_distance: float, strafe_distance: float) -> None:
+        """Translate the camera in its local horizontal plane.
+
+        Positive values move forward and right; negative values move backward
+        and left. Moving the orbit target by the same vector also moves the
+        camera without changing the view direction.
+        """
+        right, _ = self.right_and_up()
+        self.target = (
+            self.target
+            + self.forward() * forward_distance
+            + right * strafe_distance
+        )
 
 
 def parse_selection(value: str, item_count: int) -> List[int] | None:
@@ -306,6 +321,8 @@ class InteractiveBlockViewer(tk.Tk):
         self.line_alpha = tk.DoubleVar(value=0.85)
         self.block_selection = tk.StringVar(value="all")
         self.render_scheduled = False
+        self.movement_scheduled = False
+        self.movement_keys: set[str] = set()
         self.last_frame_time = 0.0
         self.render_ms = 0.0
         self.drawn_blocks = 0
@@ -348,6 +365,17 @@ class InteractiveBlockViewer(tk.Tk):
         self._build_ui()
         self._rebuild_blocks()
         self._render_now()
+        for key in ("w", "a", "s", "d"):
+            self.bind(f"<KeyPress-{key.upper()}>", self._on_movement_key_press)
+            self.bind(f"<KeyRelease-{key.upper()}>", self._on_movement_key_release)
+        self.bind("<KeyPress-w>", self._on_movement_key_press)
+        self.bind("<KeyPress-a>", self._on_movement_key_press)
+        self.bind("<KeyPress-s>", self._on_movement_key_press)
+        self.bind("<KeyPress-d>", self._on_movement_key_press)
+        self.bind("<KeyRelease-w>", self._on_movement_key_release)
+        self.bind("<KeyRelease-a>", self._on_movement_key_release)
+        self.bind("<KeyRelease-s>", self._on_movement_key_release)
+        self.bind("<KeyRelease-d>", self._on_movement_key_release)
         self.bind("<Key-r>", lambda event: self._reset_camera())
         self.bind("<Key-R>", lambda event: self._reset_camera())
 
@@ -421,6 +449,8 @@ class InteractiveBlockViewer(tk.Tk):
                 "Left drag: orbit\n"
                 "Right drag: pan\n"
                 "Wheel: zoom\n"
+                "W/S: move forward/backward\n"
+                "A/D: strafe left/right\n"
                 "R: reset camera\n"
                 "Selection: all or 0,3-5"
             ),
@@ -440,6 +470,42 @@ class InteractiveBlockViewer(tk.Tk):
 
     def _remember_mouse(self, event: tk.Event) -> None:
         self.last_mouse = (float(event.x), float(event.y))
+        self.canvas.focus_set()
+
+    def _on_movement_key_press(self, event: tk.Event) -> None:
+        # Do not fly through the scene while typing a block-selection string.
+        if isinstance(event.widget, tk.Entry):
+            return
+        key = event.keysym.lower()
+        if key not in ("w", "a", "s", "d"):
+            return
+        self.movement_keys.add(key)
+        self._schedule_movement()
+
+    def _on_movement_key_release(self, event: tk.Event) -> None:
+        self.movement_keys.discard(event.keysym.lower())
+
+    def _schedule_movement(self) -> None:
+        if self.movement_keys and not self.movement_scheduled:
+            self.movement_scheduled = True
+            self.after(16, self._movement_tick)
+
+    def _movement_tick(self) -> None:
+        self.movement_scheduled = False
+        if not self.movement_keys:
+            return
+
+        now = time.perf_counter()
+        delta = 1.0 / 60.0 if self.last_frame_time == 0.0 else now - self.last_frame_time
+        delta = float(np.clip(delta, 1.0 / 240.0, 0.1))
+        self.last_frame_time = now
+
+        forward = int("w" in self.movement_keys) - int("s" in self.movement_keys)
+        strafe = int("d" in self.movement_keys) - int("a" in self.movement_keys)
+        speed = max(0.1, self.camera.distance * 0.75)
+        self.camera.move(forward * speed * delta, strafe * speed * delta)
+        self.schedule_render()
+        self._schedule_movement()
 
     def _on_left_drag(self, event: tk.Event) -> None:
         dx = event.x - self.last_mouse[0]
@@ -460,6 +526,7 @@ class InteractiveBlockViewer(tk.Tk):
         self.schedule_render()
 
     def _reset_camera(self) -> None:
+        self.movement_keys.clear()
         self.camera = CameraState.from_camera_json(self.cameras[self.camera_index], self.scene_center)
         self.schedule_render()
 
@@ -662,6 +729,54 @@ def self_test() -> None:
     assert np.allclose(world_view[:3, :3], np.eye(3))
     assert np.allclose(world_view[:3, 3], [-1.0, -1.0, -1.0])
 
+    moved = CameraState(
+        target=np.asarray([0.0, 0.0, 0.0]),
+        yaw=0.0,
+        pitch=0.0,
+        distance=1.0,
+    )
+    moved.move(2.0, 0.0)
+    np.testing.assert_allclose(moved.target, [0.0, 0.0, 2.0], atol=1e-12)
+    moved.move(0.0, -3.0)
+    np.testing.assert_allclose(moved.target, [-3.0, 0.0, 2.0], atol=1e-12)
+
+
+def ensure_morton_order(ply_path: Path) -> Dict[str, object]:
+    """Ensure a model PLY is stored in stable Morton row order.
+
+    A report written next to the PLY is used as a completion marker. If the PLY
+    is newer than the report, the PLY is reordered again. The first reorder
+    keeps a pre-Morton backup; later reorders reuse that backup instead of
+    replacing it.
+    """
+    ply_path = ply_path.resolve()
+    report_path = ply_path.parent / "morton_reorder_report.json"
+    if report_path.is_file():
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            report = None
+        if (
+            isinstance(report, dict)
+            and report.get("in_place") is True
+            and int(report.get("points", 0)) > 0
+            and report_path.stat().st_mtime >= ply_path.stat().st_mtime
+        ):
+            return {"status": "already_morton_ordered", "report": report_path}
+
+    backup_path = ply_path.with_name("point_cloud_pre_morton.ply")
+    report = reorder_ply_file(
+        ply_path,
+        in_place=True,
+        backup_path=backup_path if not backup_path.exists() else None,
+        overwrite=True,
+    )
+    report_path.write_text(
+        json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return {"status": "morton_reordered", "report": report_path, **report}
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Interactive 3DGS Morton-block AABB viewer")
@@ -671,6 +786,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--width", type=int, default=1280, help="preview width in pixels")
     parser.add_argument("--aabb_sigma", type=float, default=3.0)
     parser.add_argument("--output_path", type=Path, default=None, help="snapshot output directory")
+    parser.add_argument("--ensure-morton", action="store_true", help="reorder the newest PLY in place before loading it")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--smoke", action="store_true", help="load, render once, and exit without entering mainloop")
     return parser
@@ -691,6 +807,9 @@ def main() -> None:
     with cameras_path.open("r", encoding="utf-8") as stream:
         cameras = json.load(stream)
     ply_path = find_latest_ply(model_path)
+    if args.ensure_morton:
+        morton_status = ensure_morton_order(ply_path)
+        print(f"Morton PLY: {morton_status['status']}")
     output_path = args.output_path or model_path / "block_preview_interactive"
     if args.block_size <= 0:
         raise ValueError("--block_size must be positive")

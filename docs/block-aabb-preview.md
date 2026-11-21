@@ -50,6 +50,7 @@ D:\AIProject\envs\gaussian_splatting\python.exe tools\interactive_block_viewer.p
 The viewer supports:
 
 - left-drag orbit, right-drag pan, wheel zoom, and `R` to reset;
+- continuous `W`/`S` forward/backward and `A`/`D` left/right movement;
 - an interactive block-size slider;
 - an interactive AABB sigma slider;
 - line width and alpha controls;
@@ -73,6 +74,13 @@ D:\AIProject\envs\gaussian_splatting\python.exe tools\interactive_block_viewer.p
 ```
 
 The viewer computes Morton order and Gaussian ellipsoid support once, then rebuilds block ranges quickly when the block-size or sigma slider changes.
+
+`gs_block_viewer.bat` passes `--ensure-morton`. Before loading the PLY, the
+viewer checks `morton_reorder_report.json` next to the newest point cloud. If
+the report is missing or older than the PLY, it rewrites the PLY in stable
+Morton order and keeps a `point_cloud_pre_morton.ply` backup on the first
+conversion. If the report is current, startup skips the reorder and loads the
+already-reordered file directly.
 
 The smoke command loads the newest PLY, builds blocks, renders one frame, and
 exits. On the local bicycle model this took about 42 ms for a 960x638 CUDA

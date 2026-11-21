@@ -49,6 +49,21 @@ class TestCameraState(unittest.TestCase):
         homogeneous = np.asarray([0.0, 0.0, 1.0, 1.0]) @ transform
         np.testing.assert_allclose(homogeneous[:3], [0.0, 0.0, 1.0], atol=1e-12)
 
+        homogeneous = np.asarray([0.0, 0.0, 1.0, 1.0]) @ transform
+        np.testing.assert_allclose(homogeneous[:3], [0.0, 0.0, 1.0], atol=1e-12)
+
+    def test_move_translates_forward_and_left(self):
+        state = CameraState(
+            target=np.asarray([0.0, 0.0, 0.0]),
+            yaw=0.0,
+            pitch=0.0,
+            distance=1.0,
+        )
+        state.move(2.0, 0.0)
+        np.testing.assert_allclose(state.target, [0.0, 0.0, 2.0], atol=1e-12)
+        state.move(0.0, -3.0)
+        np.testing.assert_allclose(state.target, [-3.0, 0.0, 2.0], atol=1e-12)
+
 
 class TestEffectiveSize(unittest.TestCase):
     def test_training_resolution_rule(self):
