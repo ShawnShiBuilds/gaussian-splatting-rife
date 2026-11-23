@@ -1,0 +1,24 @@
+{
+  "setup": {
+    "scene": "garden",
+    "num_gaussians": 439929,
+    "num_rays": 17010,
+    "camera": {"id": 0, "img_name": "DSC07956.JPG"},
+    "bvh": {"num_nodes": 262143, "max_depth": 17, "max_leaf_size": 4},
+    "note": "all three leaf primitives (AABB-14tri / OBB / ellipsoid) unified onto the SAME tight-AABB coarse filter"
+  },
+  "shared_coarse_filter": {
+    "leaf_aabb_pass_per_ray": 189.1,
+    "gaussian_tight_aabb_pass_per_ray": 189.1
+  },
+  "leaf_primitive_per_ray": {
+    "route_a_14tri": {"trigger": 189.1, "fine_tests": 2647.4, "hits": 181.6, "note": "14 triangles per gaussian"},
+    "route_obb": {"trigger": 189.1, "fine_tests": 189.1, "hits_tight_trigger": 68.6, "hits_loose_trigger": 71.3, "note": "OBB analytic per gaussian; tight-trigger drops 2.7 box-corner crossings"},
+    "route_ellipsoid": {"trigger": 189.1, "fine_tests": 189.1, "hits": 47.6}
+  },
+  "verification": {
+    "method": "blend plot + hand-checked cases",
+    "plot": "sim/results/exp5_intersection_blend.png",
+    "negative_ellipsoid_case": {"ray_x": -0.52, "obb_hit": true, "ellipsoid_hit": false, "discriminant": -232.45, "conclusion": "box-corner false positive, tag -O- correct"}
+  }
+}
