@@ -1,0 +1,22 @@
+{
+  "setup": {
+    "scene": "garden",
+    "num_gaussians": 439929,
+    "num_rays": 17010,
+    "ray_grid_step": 32,
+    "camera": {"id": 0, "img_name": "DSC07956.JPG", "width": 5187, "height": 3361},
+    "bvh": {"num_nodes": 262143, "num_internal": 131071, "num_leaves": 131072, "max_depth": 17, "max_leaf_size": 4},
+    "note": "single-level median-split BVH (no explicit TLAS/BLAS split); AABB built on tight ellipsoid AABBs"
+  },
+  "node_aabb_slab_tests_per_ray": {
+    "internal_nodes": {"tests": 1355.1, "pass": 817.4, "reject": 537.7},
+    "leaf_nodes": {"tests": 280.7, "pass": 158.5, "reject": 122.2},
+    "total": 1635.7
+  },
+  "leaf_primitive_tests_per_ray": {
+    "aabb_coarse_shared": {"tests": 552.1, "pass": 189.1, "reject": 363.0},
+    "route_a_14tri": {"tests_all": 2647.4, "tests_early_exit": 1537.9, "mesh_hits": 181.6},
+    "route_obb": {"tests": 226.4, "pass": 71.3, "pass_tight": 68.6},
+    "route_ellipsoid": {"tests": 189.1, "hits": 47.6, "reject": 141.5}
+  }
+}
