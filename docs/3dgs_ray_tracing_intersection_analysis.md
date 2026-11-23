@@ -4,6 +4,8 @@
 > 作者：Codex 自动分析  
 > 对应仓库：gaussian-splatting-440k (MipNeRF360, 7 scenes, ~440K Gaussians/scene)
 
+> ⚠️ **勘误（2026-11-23）**：本文（尤其第 1、2、3 节）反复把 3DGRT 的包围图元称作"14 面体（14 triangles）"。**这是错误的**。真实 3DGRT（Moenne-Loccoz et al., *3D Gaussian Ray Tracing: Fast Tracing of Particle Scenes*, SIGGRAPH Asia 2024, arXiv:2407.07090）用的是 **icosahedron（二十面体）proxy mesh**，不是"14 面体"，也不是 14 个三角形。"14 面体/14 三角形"是本仓库仿真代码 `sim/intersection_simulator.py::_build_14face_mesh` 里的**自创近似结构**（八面体 8 三角形 + 立方体 6 三角形，`triangles[:14]` 截断，不凸不闭合）。本文中所有"每高斯 644 FLOP = 14×46"的指令估算都基于这个错误前提；正确的 3DGRT 是二十面体（20 个三角形）。权威测量见 `docs/aabb_obb_ellipsoid_testing.md`（尤其 §3.4），本文仅作早期理论记录，结论数字不作为最终依据。
+
 ---
 
 ## 1. 问题定义
@@ -12,7 +14,7 @@
 
 | 路线 | 代号 | 核心思路 |
 |------|------|---------|
-| **A. AABB包裹 + 硬件RT Core三角形求交** | `AABB-RTCore` | 将每个3D高斯用轴对齐包围盒(AABB)或包围网格(bounding mesh, 如3DGRT的14面体)包裹，构建BVH，利用现有RT Core的ray-triangle硬件加速求交 |
+| **A. AABB包裹 + 硬件RT Core三角形求交** | `AABB-RTCore` | 将每个3D高斯用轴对齐包围盒(AABB)或包围网格(bounding mesh，如3DGRT的**icosahedron 二十面体**，见勘误)包裹，构建BVH，利用现有RT Core的ray-triangle硬件加速求交 |
 | **B. 硬件原生高斯求交单元** | `GaussRT-Core` | 在GPU RT Core中新增专用的"ray-Gaussian"求交指令/管线，直接计算射线与3D高斯椭球的解析交点，无需中间三角形化 |
 
 ### 1.2 3DGS求交的数学本质
@@ -68,21 +70,21 @@ a·t² + 2b·t + c ≤ τ²
 | A1. BVH构建 | 对N个高斯的AABB构建层次包围盒 | O(N log N)，离线/增量更新 |
 | A2. BVH遍历 | 射线沿BVH树下行，节点AABB测试 | 每节点：3次比较（slab法），~6 FLOPs/轴 × 3轴 = ~18 ops/节点 |
 | A3. AABB求交(粗筛) | 射线与节点AABB求交 | 6次比较（slab法），~12 ops |
-| A4. 包围网格求交(精筛) | 射线与高斯包围网格(14面体)求交 | **14个三角形 × 每三角形~46 FLOPs (Möller-Trumbore) = ~644 ops/高斯命中** |
+| A4. 包围网格求交(精筛) | 射线与高斯包围网格(本仿真14三角形近似，非3DGRT二十面体)求交 | **14个三角形 × 每三角形~46 FLOPs (Möller-Trumbore) = ~644 ops/高斯命中** |
 | A5. 有效性验证 | 命中后需验证射线是否真正穿过高斯密度区域 | 需计算二次方程判定，~30 ops（但3DGRT可跳过，直接按命中batch着色） |
 | A6. 密度评估 | 对命中点计算高斯密度值 α·exp(-½x^TΣ^{-1}x) | ~20 ops |
 
 #### 关键瓶颈
 
-1. **三角形过冗余**：3DGRT使用14面体包裹一个高斯。每条射线命中AABB后需测试14个三角形，但大多数三角形测试是浪费的——射线最终只穿过1个高斯"体"。
-2. **假阳性率高**：AABB/包围网格与高斯椭球之间有显著空隙。包围网格体积 ≈ (4/3)π·abc（椭球体积），而14面体体积更大，假阳性导致无效遍历。
+1. **三角形过冗余**：本仿真用14个三角形包裹一个高斯（真实3DGRT为二十面体20个三角形，仍在同一量级）。每条射线命中AABB后需测试全部三角形，但大多数三角形测试是浪费的——射线最终只穿过1个高斯"体"。
+2. **假阳性率高**：AABB/包围网格与高斯椭球之间有显著空隙。包围网格体积 ≈ (4/3)π·abc（椭球体积），而本仿真的14三角形/二十面体包围网格体积更大，假阳性导致无效遍历。
 3. **无解析精度**：三角形求交给出的是网格表面交点，不是高斯密度分布的实际"穿越"点，需要额外修正。
 
 #### 总指令估算（每射线，命中K个高斯）
 
 ```
 BVH遍历:    log₂(N) × 18 ≈ 19 × 18 = 342 ops  (N≈440K, log₂≈19)
-包围网格:   K × 644 ops    (每个命中高斯14个三角形)
+包围网格:   K × 644 ops    (每个命中高斯本仿真14个三角形，3DGRT实际为二十面体)
 密度评估:   K × 20 ops
 ────────────────────────────────────────────
 总计:       342 + 664K ops  (AABB-RTCore路线)
@@ -135,7 +137,7 @@ BVH遍历:    log₂(N) × 18 ≈ 342 ops
 
 | 指标 | AABB-RTCore (路线A) | GaussRT-Core (路线B) | 收益比 |
 |------|---------------------|----------------------|--------|
-| 每命中高斯求交指令 | 644 ops (14 triangles × 46) | 41 ops (解析) | **15.7×** |
+| 每命中高斯求交指令 | 644 ops (14 triangles × 46，本仿真近似) | 41 ops (解析) | **15.7×** |
 | 含密度评估 | 664 ops | 61 ops | **10.9×** |
 | BVH遍历(共享) | 342 ops | 342 ops | 1.0× |
 | **总(每射线, K=50命中)** | 342 + 664×50 = **33,542** | 342 + 61×50 = **3,392** | **9.9×** |
@@ -151,14 +153,14 @@ BVH遍历:    log₂(N) × 18 ≈ 342 ops
 1. 消除三角形化冗余 (14三角→1解析)    ~65%  (644→41 ops)
 2. 消除假阳性AABB过滤                 ~15%  (减少无效遍历节点)
 3. 精确命中减少着色batch开销           ~10%  (无需对假命中着色再剔除)
-4. 数据带宽节省(无需存储14个三角形)    ~10%  (每高斯: 14×3×3=126 floats → 10 floats)
+4. 数据带宽节省(无需存储包围网格的三角形)    ~10%  (每高斯: 本仿真14×3×3=126 floats → 10 floats；3DGRT二十面体更多)
 ```
 
 ### 2.5 数据带宽分析
 
 | 路线 | 每高斯存储数据 | 带宽需求(N=440K) |
 |------|---------------|------------------|
-| AABB-RTCore | AABB(6) + 14三角形顶点(14×3×3=126) + 密度参数(10) = **142 floats** | 142 × 440K × 4B = **250 MB** |
+| AABB-RTCore | AABB(6) + 14三角形顶点(14×3×3=126，本仿真近似) + 密度参数(10) = **142 floats** | 142 × 440K × 4B = **250 MB** |
 | GaussRT-Core | 中心(3) + Σ^{-1}分量(6) + 不透明度(1) = **10 floats** | 10 × 440K × 4B = **17.6 MB** |
 | **带宽收益** | | **14.2×** |
 
@@ -172,7 +174,7 @@ BVH遍历:    log₂(N) × 18 ≈ 342 ops
 
 | 方案 | 来源 | 求交策略 | 硬件依赖 | 性能 | 特点 |
 |------|------|---------|---------|------|------|
-| **3DGRT** | NVIDIA, SIGGRAPH Asia 2024 | AABB + 14面体包围网格 + RT Core三角形求交 | OptiX 8 / RT Core | 渲染速度接近3DGS | 工业级首个方案，需RT Core |
+| **3DGRT** | NVIDIA, SIGGRAPH Asia 2024 | AABB + icosahedron 二十面体 proxy mesh + RT Core三角形求交 | OptiX 8 / RT Core | 渲染速度接近3DGS | 工业级首个方案，需RT Core |
 | **3DGRUT** | NVIDIA, CVPR 2025 | 混合：主射线光栅化 + 次级射线光追 | RT Core | 主射线等同3DGS速度 | 实用化混合方案 |
 | **GRay** | Inria, 2026 | 密集初始化 + BVH + 高斯直接求交 | OptiX 8 | 渲染4×快于3DGRT, 优化10×快 | 利用密集小高斯的光追优势 |
 | **FastGRT** | 2026 (arXiv 2611.11586) | 前后向解耦 + 混合BVH更新 | Vulkan RT | 训练1.9×-5×快于3DGRT | 首个Vulkan训练+渲染实现 |
@@ -184,7 +186,7 @@ BVH遍历:    log₂(N) × 18 ≈ 342 ops
 
 #### 当前最优：3DGRT + GRay 组合 (软件层面)
 
-- **3DGRT** 是工业标准：使用14面体包裹 + OptiX BVH + RT Core硬件加速
+- **3DGRT** 是工业标准：使用 icosahedron 二十面体 proxy mesh + OptiX BVH + RT Core硬件加速
 - **GRay** 是学术SOTA：通过密集初始化利用光追的"只求交实际命中的高斯"特性，实现渲染速度接近光栅化
 
 #### 架构级最优：H2-Ray (硬件层面)
@@ -202,7 +204,7 @@ H2-Ray的测量结果（RTX A5000，cycle-accurate模拟）：
 
 1. **所有软件方案都受限于三角形化**：3DGRT/GRay/FastGRT都用包围网格+RT Core三角形求交，无法完全发挥高斯解析求交的优势
 2. **H2-Ray的UIE是最接近"硬件原生高斯求交单元"的方案**，但它是修改版RT Core的模拟，尚未实现为真实硬件
-3. **数据带宽是隐藏瓶颈**：14面体方案需要存储大量三角形数据，带宽远超高斯参数本身
+3. **数据带宽是隐藏瓶颈**：包围网格方案（本仿真14三角形，3DGRT二十面体）需要存储大量三角形数据，带宽远超高斯参数本身
 4. **GRay的洞察**：密集小高斯配置下，光追可以超越光栅化（因为光追只处理实际相交的高斯，复杂度对数级；光栅化处理所有tile内高斯，复杂度线性）
 
 ---
@@ -264,7 +266,7 @@ H2-Ray的测量结果（RTX A5000，cycle-accurate模拟）：
 **模块2：BVH构建器（共享）**
 - 对两种后端使用相同BVH结构，确保公平对比
 - 实现SAH (Surface Area Heuristic) BVH构建
-- 路线A叶节点：存储AABB + 14面体三角形
+- 路线A叶节点：存储AABB + 包围网格三角形（本仿真14三角形，3DGRT二十面体）
 - 路线B叶节点：存储AABB + 高斯参数(μ, Σ^{-1})
 
 **模块3：射线生成器**
@@ -281,7 +283,7 @@ class AABBRTCoreBackend:
         if not ray_aabb_intersect(ray, gaussian.aabb):
             return MISS
         # Step 2: 14-triangle mesh test (fine)
-        for tri in gaussian.mesh_14_faces:  # 14 triangles
+        for tri in gaussian.mesh_14_faces:  # 14 triangles (本仿真近似；3DGRT为二十面体)
             if ray_triangle_intersect(ray, tri):  # Möller-Trumbore, ~46 FLOPs
                 # Step 3: Verify inside Gaussian density
                 t_hit = compute_t(ray, tri)
@@ -351,7 +353,7 @@ sim/
 ├── bvh_builder.py                # SAH-BVH构建 (共享)
 ├── ray_generator.py              # 相机射线生成
 ├── backends/
-│   ├── aabb_rtcore.py            # 路线A: AABB + 14面体三角形
+│   ├── aabb_rtcore.py            # 路线A: AABB + 包围网格三角形(本仿真14三角形)
 │   ├── gauss_rtcore.py           # 路线B: 解析高斯求交
 │   └── reference.py              # 参考实现(暴力遍历, ground truth)
 ├── metrics/
@@ -421,7 +423,7 @@ sim/
 
 | 对比维度 | AABB-RTCore | GaussRT-Core | 收益 |
 |---------|-------------|--------------|------|
-| 每高斯求交FLOP | 644 (14 triangles) | 41 (analytic) | **15.7×** |
+| 每高斯求交FLOP | 644 (14 triangles，本仿真近似) | 41 (analytic) | **15.7×** |
 | 每射线总FLOP (K=50) | 33,542 | 3,392 | **9.9×** |
 | 每高斯数据量 | 142 floats | 10 floats | **14.2×** |
 | 假阳性率 | 30-50% | 0% | ∞ |
@@ -430,7 +432,7 @@ sim/
 
 - **当前最优软件方案**：GRay (Inria, 2026) — 渲染速度接近3DGS，但仍依赖三角形包裹
 - **当前最优硬件方案**：H2-Ray UIE — 统一求交引擎共享40% FP单元，3.77-9.26×加速
-- **NVIDIA工业方案**：3DGRT/3DGRUT — 14面体 + RT Core三角形求交，已产品化但非最优
+- **NVIDIA工业方案**：3DGRT/3DGRUT — icosahedron 二十面体 + RT Core三角形求交，已产品化但非最优
 
 ### 5.3 核心结论
 
