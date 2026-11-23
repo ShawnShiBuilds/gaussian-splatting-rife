@@ -1,0 +1,66 @@
+{
+  "scene": "garden",
+  "num_gaussians": 439929,
+  "num_rays": 17010,
+  "ray_grid_step": 32,
+  "camera": {
+    "id": 0,
+    "img_name": "DSC07956.JPG"
+  },
+  "cube": {
+    "closed": true,
+    "triangles": 12,
+    "half_extent": "3*sqrt(diag(Sigma)) == tight AABB",
+    "axis": "world-aligned"
+  },
+  "per_ray_avg": {
+    "node_tests": 1635.7,
+    "gauss_tests": 552.1,
+    "tight_pass_cube_hits": 189.1,
+    "tri_tests_routeA": 2269.2,
+    "cube_hits": 189.1,
+    "obb_hits": 68.6,
+    "ellipsoid_hits": 47.6
+  },
+  "per_ray_primitive_hits": {
+    "ellipsoid": {
+      "mean": 47.62,
+      "median": 38.0,
+      "p10": 18.0,
+      "p90": 76.0,
+      "max": 284,
+      "zero": 0
+    },
+    "cube": {
+      "mean": 189.1,
+      "median": 140.0,
+      "p10": 75.0,
+      "p90": 291.0,
+      "max": 1230,
+      "zero": 0
+    },
+    "obb": {
+      "mean": 68.6,
+      "median": 54.0,
+      "p10": 24.0,
+      "p90": 111.0,
+      "max": 386,
+      "zero": 0
+    }
+  },
+  "quality": {
+    "cube_false_positive_rate": 0.7482,
+    "cube_false_negative_rate": 0.0
+  },
+  "flops": {
+    "shared_per_ray": 26253.5,
+    "route_a_cube_leaf": 108165.0,
+    "route_a_cube_total": 134418.5,
+    "route_obb_leaf": 10827.1,
+    "route_obb_total": 37080.6,
+    "route_b_ellipsoid_leaf": 8705.5,
+    "route_b_ellipsoid_total": 34959.0,
+    "gain_cube_vs_ellipsoid": 3.85,
+    "gain_obb_vs_ellipsoid": 1.06
+  }
+}
