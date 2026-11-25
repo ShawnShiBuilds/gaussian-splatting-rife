@@ -1,4 +1,5 @@
 ﻿import argparse
+import csv
 import json
 import math
 import os
@@ -20,6 +21,19 @@ class DummyPipe:
     compute_cov3D_python: bool = False
     debug: bool = False
     antialiasing: bool = False
+
+
+def matrix_to_list(matrix):
+    return np.asarray(matrix).reshape(-1).tolist()
+
+
+def rotation_to_quaternion(rotation):
+    q = np.empty((4,), dtype=np.float64)
+    q[0] = math.sqrt(max(0, 1 + rotation[0, 0] + rotation[1, 1] + rotation[2, 2])) / 2
+    q[1] = (rotation[2, 1] - rotation[1, 2]) / (4 * q[0] + 1e-12)
+    q[2] = (rotation[0, 2] - rotation[2, 0]) / (4 * q[0] + 1e-12)
+    q[3] = (rotation[1, 0] - rotation[0, 1]) / (4 * q[0] + 1e-12)
+    return q.tolist()
 
 
 def look_at_camera(center, radius, height, yaw_deg, fovx, fovy, width, height_px, znear=0.01, zfar=100.0):
@@ -46,7 +60,28 @@ def look_at_camera(center, radius, height, yaw_deg, fovx, fovy, width, height_px
     world_view = torch.tensor(getWorld2View2(R, T)).transpose(0, 1).cuda()
     proj = getProjectionMatrix(znear=znear, zfar=zfar, fovX=fovx, fovY=fovy).transpose(0, 1).cuda()
     full_proj = (world_view.unsqueeze(0).bmm(proj.unsqueeze(0))).squeeze(0)
-    return MiniCam(width, height_px, fovy, fovx, znear, zfar, world_view, full_proj)
+
+    fx = width / (2.0 * math.tan(fovx / 2.0))
+    fy = height_px / (2.0 * math.tan(fovy / 2.0))
+    pose = {
+        'camera_to_world': matrix_to_list(c2w),
+        'world_to_camera': matrix_to_list(w2c),
+        'position': pos.astype(float).tolist(),
+        'rotation_matrix': R.astype(float).tolist(),
+        'quaternion_xyzw': rotation_to_quaternion(R.astype(np.float64)),
+        'forward': forward.astype(float).tolist(),
+        'right': right.astype(float).tolist(),
+        'up': up.astype(float).tolist(),
+        'fx': float(fx),
+        'fy': float(fy),
+        'cx': float(width / 2.0),
+        'cy': float(height_px / 2.0),
+        'fovx': float(fovx),
+        'fovy': float(fovy),
+        'znear': float(znear),
+        'zfar': float(zfar),
+    }
+    return MiniCam(width, height_px, fovy, fovx, znear, zfar, world_view, full_proj), pose
 
 
 def rasterization_settings(camera, gaussians, pipeline, background):
@@ -131,18 +166,35 @@ def main():
         'fovy': args.fovy,
         'frames': []
     }
+    camera_poses = []
 
     with torch.no_grad():
         for i in range(args.frame_count):
             yaw = args.start_yaw + i * args.yaw_step
-            camera = look_at_camera(args.center, args.radius, args.camera_height, yaw, args.fovy, args.fovy, args.width, args.height)
+            camera, pose = look_at_camera(args.center, args.radius, args.camera_height, yaw, args.fovy, args.fovy, args.width, args.height)
             image = render_camera(camera, model, pipeline, background)
             path = os.path.join(args.output, f'frame_{i:03d}.png')
             torchvision.utils.save_image(image, path)
-            manifest['frames'].append({'index': i, 'yaw_deg': yaw, 'path': os.path.basename(path)})
+            frame_pose = {
+                'index': i,
+                'image_path': os.path.basename(path),
+                'yaw_deg': yaw,
+                **pose,
+            }
+            manifest['frames'].append(frame_pose)
+            camera_poses.append(frame_pose)
 
     with open(os.path.join(args.output, 'manifest.json'), 'w', encoding='utf-8') as f:
         json.dump(manifest, f, indent=2, ensure_ascii=False)
+    with open(os.path.join(args.output, 'camera_poses.json'), 'w', encoding='utf-8') as f:
+        json.dump({'frame_count': args.frame_count, 'poses': camera_poses}, f, indent=2, ensure_ascii=False)
+
+    csv_path = os.path.join(args.output, 'camera_poses.csv')
+    with open(csv_path, 'w', newline='', encoding='utf-8') as f:
+        writer = csv.DictWriter(f, fieldnames=list(camera_poses[0].keys()))
+        writer.writeheader()
+        writer.writerows(camera_poses)
+
     print(f'Rendered {args.frame_count} frames to {args.output}')
 
 
