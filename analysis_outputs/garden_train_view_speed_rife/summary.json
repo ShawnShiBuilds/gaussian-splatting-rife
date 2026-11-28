@@ -1,0 +1,68 @@
+{
+  "cases": [
+    {
+      "label": "slow",
+      "duration_s": 20.0,
+      "frame_count": 600,
+      "fps": 30.0,
+      "camera_path_m": 13.804188072984811,
+      "camera_rotation_deg": 199.8383311994507,
+      "avg_translation_per_frame_m": 0.023006980121641353,
+      "avg_rotation_per_frame_deg": 0.3330638853324178,
+      "mean_psnr": 32.38994599711611,
+      "mean_ssim": 0.9304799743869745,
+      "mean_lpips": 0.0636736433890751,
+      "min_psnr": 26.34284523246517,
+      "worst_frame": 437,
+      "comparison_video": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\garden_train_view_speed_rife\\speed_20s\\rife\\ground_truth_vs_rife.mp4"
+    },
+    {
+      "label": "medium",
+      "duration_s": 10.0,
+      "frame_count": 300,
+      "fps": 30.0,
+      "camera_path_m": 13.804188072984811,
+      "camera_rotation_deg": 199.8383311994507,
+      "avg_translation_per_frame_m": 0.046013960243282706,
+      "avg_rotation_per_frame_deg": 0.6661277706648356,
+      "mean_psnr": 31.231756394168738,
+      "mean_ssim": 0.9122594796751661,
+      "mean_lpips": 0.06782965349571017,
+      "min_psnr": 24.26625987657385,
+      "worst_frame": 219,
+      "comparison_video": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\garden_train_view_speed_rife\\speed_10s\\rife\\ground_truth_vs_rife.mp4"
+    },
+    {
+      "label": "fast",
+      "duration_s": 5.0,
+      "frame_count": 150,
+      "fps": 30.0,
+      "camera_path_m": 13.804188072984811,
+      "camera_rotation_deg": 199.8383311994507,
+      "avg_translation_per_frame_m": 0.09202792048656541,
+      "avg_rotation_per_frame_deg": 1.3322555413296713,
+      "mean_psnr": 28.346958836214355,
+      "mean_ssim": 0.8308173317888113,
+      "mean_lpips": 0.08403973764664419,
+      "min_psnr": 18.458328091330937,
+      "worst_frame": 117,
+      "comparison_video": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\garden_train_view_speed_rife\\speed_5s\\rife\\ground_truth_vs_rife.mp4"
+    },
+    {
+      "label": "very_fast",
+      "duration_s": 2.5,
+      "frame_count": 75,
+      "fps": 30.0,
+      "camera_path_m": 13.804188072984811,
+      "camera_rotation_deg": 199.8383311994507,
+      "avg_translation_per_frame_m": 0.18405584097313082,
+      "avg_rotation_per_frame_deg": 2.6645110826593426,
+      "mean_psnr": 24.243387000637377,
+      "mean_ssim": 0.6687896952863144,
+      "mean_lpips": 0.12315005124420733,
+      "min_psnr": 18.165627205985302,
+      "worst_frame": 59,
+      "comparison_video": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\rife\\ground_truth_vs_rife.mp4"
+    }
+  ]
+}

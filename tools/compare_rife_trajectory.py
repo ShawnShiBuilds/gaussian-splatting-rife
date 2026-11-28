@@ -88,14 +88,16 @@ def main():
     parser.add_argument("--stride", type=int, default=2)
     parser.add_argument("--scale", type=float, default=2.0)
     parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--save_comparison_frames", action="store_true", help="Also save each side-by-side frame as PNG")
     args = parser.parse_args()
 
     input_dir = Path(args.input_dir)
     output_dir = Path(args.output_dir)
     rife_dir = output_dir / "rife_frames"
-    compare_dir = output_dir / "comparison_frames"
     rife_dir.mkdir(parents=True, exist_ok=True)
-    compare_dir.mkdir(parents=True, exist_ok=True)
+    if args.save_comparison_frames:
+        compare_dir = output_dir / "comparison_frames"
+        compare_dir.mkdir(parents=True, exist_ok=True)
 
     frame_paths = sorted((input_dir / "frames").glob("frame_*.png"))
     if not frame_paths:
@@ -170,7 +172,8 @@ def main():
         right = add_label(rife_bgr, "Practical-RIFE A6I")
         combined = np.concatenate([left, right], axis=1)
         writer.write(combined)
-        cv2.imwrite(str(compare_dir / f"frame_{index:05d}.png"), combined)
+        if args.save_comparison_frames:
+            cv2.imwrite(str(compare_dir / f"frame_{index:05d}.png"), combined)
     writer.release()
 
     mean_psnr = float(np.mean([row["psnr"] for row in inferred_rows]))
