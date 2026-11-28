@@ -1,0 +1,17 @@
+{
+  "input_dir": "analysis_outputs\\garden_train_view_rife_comparison\\ground_truth",
+  "output_dir": "analysis_outputs\\garden_train_view_rife_comparison\\rife",
+  "frame_count": 300,
+  "input_frame_count": 300,
+  "stride": 2,
+  "scale": 2.0,
+  "fps": 30,
+  "width": 1297,
+  "height": 840,
+  "interpolated_frame_count": 149,
+  "mean_psnr": 33.00664854505435,
+  "mean_ssim": 0.9435569771103747,
+  "mean_lpips": 0.05213008773506888,
+  "comparison_video": "analysis_outputs\\garden_train_view_rife_comparison\\rife\\ground_truth_vs_rife.mp4",
+  "metrics_csv": "analysis_outputs\\garden_train_view_rife_comparison\\rife\\rife_metrics.csv"
+}
