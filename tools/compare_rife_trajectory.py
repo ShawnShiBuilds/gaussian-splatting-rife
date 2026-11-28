@@ -120,7 +120,7 @@ def main():
             end = min(start + args.stride, len(frames) - 1)
             a = frames[start]
             b = frames[end]
-            rife_frames.append((start, a))
+            rife_frames.append((start, a, False))
 
             ta = F.pad(to_tensor(a, device), padding)
             tb = F.pad(to_tensor(b, device), padding)
@@ -129,7 +129,7 @@ def main():
                 middle_index = start + offset
                 pred = output[0, :, :height, :width].detach().cpu().permute(1, 2, 0).numpy()
                 target = frames[middle_index]
-                rife_frames.append((middle_index, pred))
+                rife_frames.append((middle_index, pred, True))
 
                 p = psnr(pred, target)
                 s = ssim(pred, target)
@@ -146,13 +146,19 @@ def main():
                 print(f"RIFE frame {middle_index:05d}: PSNR={p:.3f}, SSIM={s:.4f}, LPIPS={l:.4f}")
 
             if end == len(frames) - 1:
-                rife_frames.append((end, b))
+                rife_frames.append((end, b, False))
 
     if not inferred_rows:
         raise RuntimeError("No interpolated frames were generated")
 
     rife_frames.sort(key=lambda item: item[0])
-    for index, image in rife_frames:
+    for index, image, is_interpolated in rife_frames:
+        if is_interpolated:
+            image = image.copy()
+            marker_size = max(4, int(round(width * 0.006)))
+            image[:marker_size, :marker_size, 0] = 1.0
+            image[:marker_size, :marker_size, 1] = 0.0
+            image[:marker_size, :marker_size, 2] = 0.0
         save_image(image, rife_dir / f"frame_{index:05d}.png")
 
     metrics_path = output_dir / "rife_metrics.csv"
@@ -164,12 +170,15 @@ def main():
     comparison_video = output_dir / "ground_truth_vs_rife.mp4"
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
     writer = cv2.VideoWriter(str(comparison_video), fourcc, args.fps, (width * 2, height))
-    for index, (_, rife_image) in enumerate(rife_frames):
+    for index, (_, rife_image, is_interpolated) in enumerate(rife_frames):
         gt_image = frames[index]
         gt_bgr = cv2.cvtColor((gt_image * 255.0).astype(np.uint8), cv2.COLOR_RGB2BGR)
         rife_bgr = cv2.cvtColor((np.clip(rife_image, 0.0, 1.0) * 255.0).astype(np.uint8), cv2.COLOR_RGB2BGR)
         left = add_label(gt_bgr, "3DGS Ground Truth")
         right = add_label(rife_bgr, "Practical-RIFE A6I")
+        if is_interpolated:
+            marker_size = max(4, int(round(width * 0.006)))
+            right[:marker_size, :marker_size] = (0, 0, 255)
         combined = np.concatenate([left, right], axis=1)
         writer.write(combined)
         if args.save_comparison_frames:
