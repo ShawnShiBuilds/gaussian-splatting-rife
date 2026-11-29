@@ -1,0 +1,29 @@
+{
+  "input_dir": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s",
+  "output_dir": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\flow_assisted_rife",
+  "frame_count": 75,
+  "interpolated_frame_count": 37,
+  "rife_scale": 2.0,
+  "methods": {
+    "rife": {
+      "mean_psnr": 24.24339704248218,
+      "mean_ssim": 0.6687903879905519,
+      "mean_lpips": 0.12314865838836979,
+      "frame_count": 37
+    },
+    "flow_warp": {
+      "mean_psnr": 16.383982801906825,
+      "mean_ssim": 0.26441541191331147,
+      "mean_lpips": 0.4507749918344858,
+      "frame_count": 37
+    },
+    "flow_rife": {
+      "mean_psnr": 19.104699931174533,
+      "mean_ssim": 0.4756898555473011,
+      "mean_lpips": 0.28272238736217087,
+      "frame_count": 37
+    }
+  },
+  "comparison_video": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\flow_assisted_rife\\ground_truth_vs_methods.mp4",
+  "metrics_csv": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\flow_assisted_rife\\flow_assisted_metrics.csv"
+}

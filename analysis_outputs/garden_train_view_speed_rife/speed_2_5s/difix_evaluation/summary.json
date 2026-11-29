@@ -1,0 +1,14 @@
+{
+  "difix3d_original": {
+    "mean_psnr": 24.52495590129141,
+    "mean_ssim": 0.6799169269474947,
+    "mean_lpips": 0.1571159561475118,
+    "frame_count": 75
+  },
+  "difix3d_flow_rife": {
+    "mean_psnr": 21.574144463600113,
+    "mean_ssim": 0.5492125548480699,
+    "mean_lpips": 0.21946365714073182,
+    "frame_count": 75
+  }
+}
