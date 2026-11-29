@@ -1,0 +1,10 @@
+{
+  "model": "FILM Style",
+  "frame_count": 75,
+  "interpolated_frame_count": 37,
+  "mean_psnr": 22.200920012660813,
+  "mean_ssim": 0.5983772355603679,
+  "mean_lpips": 0.15487638538753665,
+  "comparison_video": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\film\\ground_truth_vs_film.mp4",
+  "metrics_csv": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\film\\film_metrics.csv"
+}

@@ -1,0 +1,42 @@
+{
+  "trajectory": "speed_2_5s",
+  "duration_s": 2.5,
+  "frame_count": 75,
+  "interpolated_frame_count": 37,
+  "rife": {
+    "mean_psnr": 24.24337361883916,
+    "mean_ssim": 0.6687898102561296,
+    "mean_lpips": 0.1231502274403701
+  },
+  "film": {
+    "mean_psnr": 22.200920012660813,
+    "mean_ssim": 0.5983772355603679,
+    "mean_lpips": 0.15487638538753665
+  },
+  "depth_assisted": {
+    "0.2": {
+      "mean_psnr": 16.557561077440983,
+      "mean_ssim": 0.2688106230360315,
+      "mean_lpips": 0.4440035465601328,
+      "frame_count": 37
+    },
+    "0.5": {
+      "mean_psnr": 16.657439701836836,
+      "mean_ssim": 0.27322417598592535,
+      "mean_lpips": 0.43796429199141423,
+      "frame_count": 37
+    },
+    "0.8": {
+      "mean_psnr": 16.242172529179864,
+      "mean_ssim": 0.27625432357563773,
+      "mean_lpips": 0.44772055181297093,
+      "frame_count": 37
+    },
+    "1.0": {
+      "mean_psnr": 8.80488834128784,
+      "mean_ssim": 0.06524675092514332,
+      "mean_lpips": 0.7030591868065499,
+      "frame_count": 37
+    }
+  }
+}
