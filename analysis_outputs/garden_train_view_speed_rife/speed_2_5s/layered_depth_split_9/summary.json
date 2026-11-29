@@ -1,0 +1,12 @@
+{
+  "threshold": 0.5,
+  "depth_split": 9.0,
+  "softness": 2.0,
+  "mean_rife_psnr": 24.24337309563556,
+  "mean_layered_psnr": 20.258653701920842,
+  "mean_layered_ssim": 0.6298207159240687,
+  "mean_layered_lpips": 0.15582213268892184,
+  "frame_count": 37,
+  "comparison_video": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\layered_depth_split_9\\ground_truth_vs_layered.mp4",
+  "metrics_csv": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\layered_depth_split_9\\layered_metrics.csv"
+}

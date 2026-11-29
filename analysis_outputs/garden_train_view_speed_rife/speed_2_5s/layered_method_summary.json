@@ -1,0 +1,57 @@
+{
+  "rife": {
+    "mean_psnr": 24.24337361883916,
+    "mean_ssim": 0.6687898102561296,
+    "mean_lpips": 0.1231502274403701
+  },
+  "layered": {
+    "layered_depth_split_7": {
+      "threshold": 0.5,
+      "depth_split": 7.0,
+      "softness": 0.2,
+      "mean_rife_psnr": 24.243385076387973,
+      "mean_layered_psnr": 21.985399624135088,
+      "mean_layered_ssim": 0.6363642805286347,
+      "mean_layered_lpips": 0.15264935489441897,
+      "frame_count": 37,
+      "comparison_video": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\layered_depth_split_7\\ground_truth_vs_layered.mp4",
+      "metrics_csv": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\layered_depth_split_7\\layered_metrics.csv"
+    },
+    "layered_depth_split_5": {
+      "threshold": 0.5,
+      "depth_split": 5.0,
+      "softness": 1.0,
+      "mean_rife_psnr": 24.24337649997758,
+      "mean_layered_psnr": 18.01783251591207,
+      "mean_layered_ssim": 0.622431764485444,
+      "mean_layered_lpips": 0.16646307102731756,
+      "frame_count": 37,
+      "comparison_video": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\layered_depth_split_5\\ground_truth_vs_layered.mp4",
+      "metrics_csv": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\layered_depth_split_5\\layered_metrics.csv"
+    },
+    "layered_depth_split_9": {
+      "threshold": 0.5,
+      "depth_split": 9.0,
+      "softness": 2.0,
+      "mean_rife_psnr": 24.24337309563556,
+      "mean_layered_psnr": 20.258653701920842,
+      "mean_layered_ssim": 0.6298207159240687,
+      "mean_layered_lpips": 0.15582213268892184,
+      "frame_count": 37,
+      "comparison_video": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\layered_depth_split_9\\ground_truth_vs_layered.mp4",
+      "metrics_csv": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\layered_depth_split_9\\layered_metrics.csv"
+    },
+    "layered_depth_median_6_8": {
+      "threshold": 0.5,
+      "depth_split": 6.8,
+      "softness": 0.7,
+      "mean_rife_psnr": 24.243406896466432,
+      "mean_layered_psnr": 21.141681909239736,
+      "mean_layered_ssim": 0.6429131544554928,
+      "mean_layered_lpips": 0.1498789229505771,
+      "frame_count": 37,
+      "comparison_video": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\layered_depth_median_6_8\\ground_truth_vs_layered.mp4",
+      "metrics_csv": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\layered_depth_median_6_8\\layered_metrics.csv"
+    }
+  }
+}
