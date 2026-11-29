@@ -5,12 +5,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 BASE = ROOT / "analysis_outputs" / "garden_train_view_speed_rife"
 CASES = [
-    ("speed_0_5x", "speed_0_5x", 40.0),
     ("slow", "speed_20s", 20.0),
-    ("speed_1_25x", "speed_1_25x", 16.0),
     ("medium", "speed_10s", 10.0),
     ("fast", "speed_5s", 5.0),
     ("very_fast", "speed_2_5s", 2.5),
+    ("extremely_fast", "speed_1_25s", 1.25),
+    ("ultra_fast", "speed_0_5s", 0.5),
 ]
 
 

@@ -8,6 +8,8 @@ CASES = [
     ('medium 10s', 'speed_10s'),
     ('fast 5s', 'speed_5s'),
     ('very fast 2.5s', 'speed_2_5s'),
+    ('extreme 1.25s', 'speed_1_25s'),
+    ('ultra 0.5s', 'speed_0_5s'),
 ]
 
 W, H = 480, 311

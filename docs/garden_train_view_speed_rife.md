@@ -41,12 +41,12 @@
 
 | 标签 | 轨迹时长 | 总帧数 | 平均每帧位移 | 平均每帧旋转 |
 |---|---:|---:|---:|---:|
-| 0.5× | 40 秒 | 1200 | 0.0115 m | 0.167° |
 | slow | 20 秒 | 600 | 0.0230 m | 0.333° |
-| 1.25× | 16 秒 | 480 | 0.0288 m | 0.416° |
 | medium | 10 秒 | 300 | 0.0460 m | 0.666° |
 | fast | 5 秒 | 150 | 0.0920 m | 1.333° |
 | very fast | 2.5 秒 | 75 | 0.1841 m | 2.665° |
+| extremely fast | 1.25 秒 | 38 | 0.3681 m | 5.329° |
+| ultra fast | 0.5 秒 | 15 | 0.9203 m | 13.323° |
 
 这些设置保持相机路径完全一致，只改变总时长，因此帧间相机位移按比例增大。
 
@@ -68,6 +68,8 @@
 | medium | `analysis_outputs/garden_train_view_speed_rife/speed_10s/rife/ground_truth_vs_rife.mp4` |
 | fast | `analysis_outputs/garden_train_view_speed_rife/speed_5s/rife/ground_truth_vs_rife.mp4` |
 | very fast | `analysis_outputs/garden_train_view_speed_rife/speed_2_5s/rife/ground_truth_vs_rife.mp4` |
+| extremely fast | `analysis_outputs/garden_train_view_speed_rife/speed_1_25s/rife/ground_truth_vs_rife.mp4` |
+| ultra fast | `analysis_outputs/garden_train_view_speed_rife/speed_0_5s/rife/ground_truth_vs_rife.mp4` |
 
 每个视频画面布局：
 
@@ -81,18 +83,18 @@
 - 分辨率：2594 × 840
 - 帧率：30 FPS
 - 时长：对应各自速度设置
-- 帧数：600 / 300 / 150 / 75
+- 帧数：600 / 300 / 150 / 75 / 38 / 15
 
 ## 6. 插帧质量指标
 
 | 标签 | 平均 PSNR ↑ | 平均 SSIM ↑ | 平均 LPIPS ↓ | 最低 PSNR |
 |---|---:|---:|---:|---:|
-| 0.5× | 33.275 | 0.9418 | 0.0553 | 29.425 |
 | slow | 32.390 | 0.9305 | 0.0637 | 26.343 |
-| 1.25× | 32.113 | 0.9265 | 0.0646 | 25.170 |
 | medium | 31.232 | 0.9123 | 0.0678 | 24.266 |
 | fast | 28.347 | 0.8308 | 0.0840 | 18.458 |
 | very fast | 24.243 | 0.6688 | 0.1232 | 18.166 |
+| extremely fast | 18.645 | 0.3367 | 0.2725 | 16.058 |
+| ultra fast | 15.713 | 0.2599 | 0.5100 | 15.335 |
 
 ## 7. 结论
 
@@ -119,15 +121,15 @@
 
 总体结论：
 
-> 随着相机运动速度增加，帧间视差和遮挡变化线性增大，RIFE 插帧质量显著下降。20 秒慢速轨迹效果最好；2.5 秒快速轨迹已经明显超出纯 RGB 插帧的可靠范围。
+> 随着相机运动速度增加，帧间视差和遮挡变化线性增大，RIFE 插帧质量显著下降。20 秒慢速轨迹效果最好；2.5 秒轨迹已经明显退化；1.25 秒和 0.5 秒轨迹完全超出纯 RGB 插帧的可靠范围。
 
 ## 8. 输出位置
 
-- 4 个对比视频：
+- 6 个对比视频：
   ```text
   analysis_outputs/garden_train_view_speed_rife/*/rife/ground_truth_vs_rife.mp4
   ```
-- 4 个指标 CSV：
+- 6 个指标 CSV：
   ```text
   analysis_outputs/garden_train_view_speed_rife/*/rife/rife_metrics.csv
   ```
@@ -136,7 +138,7 @@
   analysis_outputs/garden_train_view_speed_rife/summary.csv
   analysis_outputs/garden_train_view_speed_rife/summary.json
   ```
-- 4 速度对比图：
+- 6 速度对比图：
   ```text
   analysis_outputs/garden_train_view_speed_rife/summary_sheet.png
   ```
@@ -242,6 +244,92 @@ D:\AIProject\envs\gaussian_splatting\python.exe tools\render_continuous_trajecto
 D:\AIProject\envs\gaussian_splatting\python.exe tools\compare_rife_trajectory.py `
   --input_dir analysis_outputs\garden_train_view_speed_rife\speed_2_5s `
   --output_dir analysis_outputs\garden_train_view_speed_rife\speed_2_5s\rife `
+  --stride 2 `
+  --scale 2.0 `
+  --fps 30
+```
+
+## 10. 极高速补充结果
+
+### extremely fast，1.25 秒
+
+- 总帧数：38
+- 平均每帧位移：0.3681 m
+- 平均每帧旋转：5.329°
+- 平均 PSNR：18.645
+- 平均 SSIM：0.3367
+- 平均 LPIPS：0.2725
+- 最低 PSNR：16.058
+- 对比视频：
+  ```text
+  analysis_outputs/garden_train_view_speed_rife/speed_1_25s/rife/ground_truth_vs_rife.mp4
+  ```
+
+### ultra fast，0.5 秒
+
+- 总帧数：15
+- 平均每帧位移：0.9203 m
+- 平均每帧旋转：13.323°
+- 平均 PSNR：15.713
+- 平均 SSIM：0.2599
+- 平均 LPIPS：0.5100
+- 最低 PSNR：15.335
+- 对比视频：
+  ```text
+  analysis_outputs/garden_train_view_speed_rife/speed_0_5s/rife/ground_truth_vs_rife.mp4
+  ```
+
+结论：
+
+> 1.25 秒轨迹的平均每帧旋转达到约 5.33°，RIFE 已完全进入大视差失败区；0.5 秒轨迹的平均每帧旋转约 13.32°，插帧结果与真实渲染帧差异非常大，纯 RGB 插帧不再可用。
+
+### extremely fast 复现命令
+
+```powershell
+D:\AIProject\envs\gaussian_splatting\python.exe tools\render_continuous_trajectory.py `
+  -m output\garden_images2_30k `
+  -s data\360_v2\garden `
+  --images images_2 `
+  --resolution 2 `
+  --iteration 30000 `
+  --camera_indices 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 `
+  --duration 1.25 `
+  --fps 30 `
+  --linear_speed 1 `
+  --angular_speed 30 `
+  --output_dir analysis_outputs\garden_train_view_speed_rife\speed_1_25s
+```
+
+```powershell
+D:\AIProject\envs\gaussian_splatting\python.exe tools\compare_rife_trajectory.py `
+  --input_dir analysis_outputs\garden_train_view_speed_rife\speed_1_25s `
+  --output_dir analysis_outputs\garden_train_view_speed_rife\speed_1_25s\rife `
+  --stride 2 `
+  --scale 2.0 `
+  --fps 30
+```
+
+### ultra fast 复现命令
+
+```powershell
+D:\AIProject\envs\gaussian_splatting\python.exe tools\render_continuous_trajectory.py `
+  -m output\garden_images2_30k `
+  -s data\360_v2\garden `
+  --images images_2 `
+  --resolution 2 `
+  --iteration 30000 `
+  --camera_indices 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 `
+  --duration 0.5 `
+  --fps 30 `
+  --linear_speed 1 `
+  --angular_speed 30 `
+  --output_dir analysis_outputs\garden_train_view_speed_rife\speed_0_5s
+```
+
+```powershell
+D:\AIProject\envs\gaussian_splatting\python.exe tools\compare_rife_trajectory.py `
+  --input_dir analysis_outputs\garden_train_view_speed_rife\speed_0_5s `
+  --output_dir analysis_outputs\garden_train_view_speed_rife\speed_0_5s\rife `
   --stride 2 `
   --scale 2.0 `
   --fps 30

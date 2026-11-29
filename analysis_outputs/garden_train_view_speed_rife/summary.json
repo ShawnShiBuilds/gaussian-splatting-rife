@@ -1,22 +1,6 @@
 {
   "cases": [
     {
-      "label": "speed_0_5x",
-      "duration_s": 40.0,
-      "frame_count": 1200,
-      "fps": 30.0,
-      "camera_path_m": 13.804188072984811,
-      "camera_rotation_deg": 199.8383311994507,
-      "avg_translation_per_frame_m": 0.011503490060820677,
-      "avg_rotation_per_frame_deg": 0.1665319426662089,
-      "mean_psnr": 33.27548090576951,
-      "mean_ssim": 0.9417654122199931,
-      "mean_lpips": 0.05530918130840801,
-      "min_psnr": 29.424970379406087,
-      "worst_frame": 255,
-      "comparison_video": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\garden_train_view_speed_rife\\speed_0_5x\\rife\\ground_truth_vs_rife.mp4"
-    },
-    {
       "label": "slow",
       "duration_s": 20.0,
       "frame_count": 600,
@@ -31,22 +15,6 @@
       "min_psnr": 26.342844796844027,
       "worst_frame": 437,
       "comparison_video": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\garden_train_view_speed_rife\\speed_20s\\rife\\ground_truth_vs_rife.mp4"
-    },
-    {
-      "label": "speed_1_25x",
-      "duration_s": 16.0,
-      "frame_count": 480,
-      "fps": 30.0,
-      "camera_path_m": 13.804188072984811,
-      "camera_rotation_deg": 199.8383311994507,
-      "avg_translation_per_frame_m": 0.02875872515205169,
-      "avg_rotation_per_frame_deg": 0.4163298566655223,
-      "mean_psnr": 32.112851224666386,
-      "mean_ssim": 0.9264986678400403,
-      "mean_lpips": 0.06456537702155911,
-      "min_psnr": 25.169746535532038,
-      "worst_frame": 375,
-      "comparison_video": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\garden_train_view_speed_rife\\speed_1_25x\\rife\\ground_truth_vs_rife.mp4"
     },
     {
       "label": "medium",
@@ -95,6 +63,38 @@
       "min_psnr": 18.165566758395855,
       "worst_frame": 59,
       "comparison_video": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\rife\\ground_truth_vs_rife.mp4"
+    },
+    {
+      "label": "extremely_fast",
+      "duration_s": 1.25,
+      "frame_count": 38,
+      "fps": 30.0,
+      "camera_path_m": 13.804188072984811,
+      "camera_rotation_deg": 199.8383311994507,
+      "avg_translation_per_frame_m": 0.36811168194626165,
+      "avg_rotation_per_frame_deg": 5.329022165318685,
+      "mean_psnr": 18.644807395901143,
+      "mean_ssim": 0.3366737192712969,
+      "mean_lpips": 0.27250230891837013,
+      "min_psnr": 16.05775292263177,
+      "worst_frame": 29,
+      "comparison_video": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\garden_train_view_speed_rife\\speed_1_25s\\rife\\ground_truth_vs_rife.mp4"
+    },
+    {
+      "label": "ultra_fast",
+      "duration_s": 0.5,
+      "frame_count": 15,
+      "fps": 30.0,
+      "camera_path_m": 13.804188072984811,
+      "camera_rotation_deg": 199.8383311994507,
+      "avg_translation_per_frame_m": 0.9202792048656541,
+      "avg_rotation_per_frame_deg": 13.322555413296714,
+      "mean_psnr": 15.71267771836801,
+      "mean_ssim": 0.2598773881045421,
+      "mean_lpips": 0.5099530134882245,
+      "min_psnr": 15.334645770787105,
+      "worst_frame": 11,
+      "comparison_video": "D:\\AIProject\\paper\\gaussian-splatting\\analysis_outputs\\garden_train_view_speed_rife\\speed_0_5s\\rife\\ground_truth_vs_rife.mp4"
     }
   ]
 }
