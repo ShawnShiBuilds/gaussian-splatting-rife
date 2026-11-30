@@ -72,6 +72,13 @@ def main():
             "left_label": "RAFT-flow RIFE",
             "right_label": "Difix3D RAFT-flow RIFE",
         },
+        {
+            "left": base_dir / "rife" / "rife_frames",
+            "right": base_dir / "difix3d_rife",
+            "output": output_dir / "rife_vs_difix3d.mp4",
+            "left_label": "RIFE",
+            "right_label": "Difix3D RIFE",
+        },
     ]
     for job in jobs:
         count, path = make_comparison_video(

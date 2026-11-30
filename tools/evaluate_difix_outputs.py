@@ -65,6 +65,7 @@ def main():
     gt_paths = sorted((base_dir / "frames").glob("frame_*.png"))
     methods = {
         "difix3d_original": base_dir / "difix3d_original",
+        "difix3d_rife": base_dir / "difix3d_rife",
         "difix3d_flow_rife": base_dir / "difix3d_flow_rife",
     }
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")

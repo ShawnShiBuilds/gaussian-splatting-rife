@@ -5,6 +5,12 @@
     "mean_lpips": 0.1571159561475118,
     "frame_count": 75
   },
+  "difix3d_rife": {
+    "mean_psnr": 23.383103293948356,
+    "mean_ssim": 0.613020855443797,
+    "mean_lpips": 0.17396415412425995,
+    "frame_count": 75
+  },
   "difix3d_flow_rife": {
     "mean_psnr": 21.574144463600113,
     "mean_ssim": 0.5492125548480699,

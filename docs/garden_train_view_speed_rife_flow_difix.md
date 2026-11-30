@@ -147,3 +147,56 @@ analysis_outputs/garden_train_view_speed_rife/speed_2_5s/difix_comparison_videos
    → 3DGS 渲染
    → 可选 Difix3D 后处理
    ```
+
+## 10. 补充：RIFE + Difix3D 对比
+
+已补充生成 **原始 RIFE vs Difix3D RIFE** 的对比视频。
+
+### 后处理输出
+
+```text
+analysis_outputs/garden_train_view_speed_rife/speed_2_5s/difix3d_rife
+```
+
+### 对比视频
+
+```text
+analysis_outputs/garden_train_view_speed_rife/speed_2_5s/difix_comparison_videos/rife_vs_difix3d.mp4
+```
+
+画面布局：
+
+```text
+左半边：RIFE
+右半边：Difix3D RIFE
+```
+
+### 指标
+
+以原始 3DGS Ground Truth 为参考：
+
+| 方法 | 平均 PSNR ↑ | 平均 SSIM ↑ | 平均 LPIPS ↓ |
+|---|---:|---:|---:|
+| RIFE | 24.243 | 0.6688 | 0.1231 |
+| Difix3D RIFE | 23.383 | 0.6130 | 0.1740 |
+
+### 结论
+
+Difix3D 后处理会让 RIFE 的数值指标下降：
+
+- PSNR 下降约 `0.86 dB`
+- SSIM 下降约 `0.056`
+- LPIPS 上升约 `0.051`
+
+但 Difix3D 的目标是感知增强，主要作用是：
+
+- 增强纹理；
+- 去除 3D 重建模糊；
+- 提升细节清晰度；
+- 改善视觉观感。
+
+因此数值下降不一定代表视觉变差，建议直接查看对比视频：
+
+```text
+analysis_outputs/garden_train_view_speed_rife/speed_2_5s/difix_comparison_videos/rife_vs_difix3d.mp4
+```

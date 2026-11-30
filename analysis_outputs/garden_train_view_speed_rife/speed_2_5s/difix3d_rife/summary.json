@@ -1,0 +1,11 @@
+{
+  "input_dir": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\rife\\rife_frames",
+  "output_dir": "analysis_outputs\\garden_train_view_speed_rife\\speed_2_5s\\difix3d_rife",
+  "frame_count": 75,
+  "height": 840,
+  "width": 1304,
+  "timestep": 199,
+  "fp16": true,
+  "mean_seconds_per_frame": 1.0868795973318628,
+  "total_seconds": 81.51596979988972
+}
