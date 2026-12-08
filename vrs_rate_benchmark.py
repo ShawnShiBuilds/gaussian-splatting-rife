@@ -21,7 +21,8 @@ from PIL import Image
 import sys
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT / "submodules" / "diff-gaussian-rasterization"))
+for _sub in ("diff-gaussian-rasterization", "simple-knn"):
+    sys.path.insert(0, str(ROOT / "submodules" / _sub))
 
 from diff_gaussian_rasterization import _C
 from scene.gaussian_model import GaussianModel
@@ -45,6 +46,10 @@ RATE_TO_INDEX = {
     (4, 2): 5,
     (4, 4): 6,
 }
+# M2 zone boundaries in squared Mahalanobis distance: center disk (d <= 0.5
+# sigma), gradient ring (0.5 sigma < d <= 1.5 sigma), outer falloff/tail.
+ZONE_D2 = (0.25, 2.25)
+ZONE_COUNT = 3
 
 
 @dataclass
@@ -77,6 +82,11 @@ def parse_args():
         "--formula_mode", choices=("full", "axes"), default="full",
         help="full uses axes+opacity+color; axes uses only long/short axes.",
     )
+    parser.add_argument(
+        "--coarse_coverage", choices=("strict", "soft"), default="strict",
+        help="strict zeroes coarse samples below alpha_threshold; soft keeps "
+             "the raw anchor alpha (no second cutoff after reconstruction).",
+    )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--device", default="cuda:0")
     parser.add_argument("--save_views", type=int, default=3)
@@ -84,8 +94,9 @@ def parse_args():
     parser.add_argument("--single_size", type=int, default=128)
     parser.add_argument("--single_epsilon", type=float, default=0.01)
     parser.add_argument(
-        "--scheme", choices=("uniform", "interior", "both"), default="both",
-        help="VRS scheme to benchmark; both compares per-Gaussian and per-pixel rates.",
+        "--scheme", choices=("uniform", "interior", "m2", "both", "all"), default="both",
+        help="VRS scheme: uniform (one rate per Gaussian), interior (per-pixel, "
+             "M3), m2 (Mahalanobis zones, M2), both (uniform+interior), all.",
     )
     return parser.parse_args()
 
@@ -321,7 +332,8 @@ def rate_index_from_pair(rx, ry):
 def compute_tile_metrics(
     point_ids, tile_x, tile_y, width, height, means_2d, conic_opacity,
     colors, epsilon, alpha_threshold, full_count, rate_histogram, max_x, max_y,
-    pixel_sample_count, max_alpha, vrs_alpha_limit=1.0,
+    pixel_sample_count, max_alpha, zone_max_x, zone_max_y, zone_pixels,
+    vrs_alpha_limit=1.0,
 ):
     if point_ids.numel() == 0:
         return
@@ -337,15 +349,16 @@ def compute_tile_metrics(
         alpha = alpha_ext[:, 1 : BLOCK_X + 1, 1 : BLOCK_Y + 1]
         support = alpha >= alpha_threshold
 
-        valid_pixel_x = (tile_x + torch.arange(BLOCK_X, device=ids.device))[None, :, None]
-        valid_pixel_y = (tile_y + torch.arange(BLOCK_Y, device=ids.device))[None, None, :]
+        valid_pixel_x = (tile_x + torch.arange(BLOCK_X, device=ids.device))[None, None, :]
+        valid_pixel_y = (tile_y + torch.arange(BLOCK_Y, device=ids.device))[None, :, None]
         valid_pixel = (valid_pixel_x < width) & (valid_pixel_y < height)
         support &= valid_pixel.expand_as(support)
 
         delta_right = (alpha_ext[:, 1 : BLOCK_X + 1, 2 : BLOCK_Y + 2] - alpha).abs()
         delta_left = (alpha - alpha_ext[:, 1 : BLOCK_X + 1, 0 : BLOCK_Y]).abs()
-        right_valid = (pixel_x[2 : BLOCK_X + 2] < width)[None, :, None]
-        left_valid = (pixel_x[0 : BLOCK_X] >= 0)[None, :, None]
+        # x-neighbour validity varies along the LAST axis (x)
+        right_valid = (pixel_x[2 : BLOCK_X + 2] < width)[None, None, :]
+        left_valid = (pixel_x[0 : BLOCK_X] >= 0)[None, None, :]
         delta_x = torch.where(
             right_valid.expand_as(delta_right), delta_right, torch.zeros_like(delta_right)
         )
@@ -356,8 +369,9 @@ def compute_tile_metrics(
 
         delta_down = (alpha_ext[:, 2 : BLOCK_X + 2, 1 : BLOCK_Y + 1] - alpha).abs()
         delta_up = (alpha - alpha_ext[:, 0 : BLOCK_X, 1 : BLOCK_Y + 1]).abs()
-        down_valid = (pixel_y[2 : BLOCK_Y + 2] < height)[None, None, :]
-        up_valid = (pixel_y[0 : BLOCK_Y] >= 0)[None, None, :]
+        # y-neighbour validity varies along the MIDDLE axis (y)
+        down_valid = (pixel_y[2 : BLOCK_Y + 2] < height)[None, :, None]
+        up_valid = (pixel_y[0 : BLOCK_Y] >= 0)[None, :, None]
         delta_y = torch.where(
             down_valid.expand_as(delta_down), delta_down, torch.zeros_like(delta_down)
         )
@@ -366,7 +380,12 @@ def compute_tile_metrics(
             torch.where(up_valid.expand_as(delta_up), delta_up, torch.zeros_like(delta_up)),
         )
 
-        color_l1 = colors[ids].abs().sum(dim=1, keepdim=True) / 3.0
+        # Worst-case contrast weight: a dark Gaussian contributes no direct
+        # color, but its alpha gates the transmittance of everything behind
+        # it, so black/white Gaussians must still sample finely. Bound the
+        # visible change against ANY background in [0, 1]^3.
+        color_sum = colors[ids].clamp(0.0, 1.0).sum(dim=1, keepdim=True)
+        color_l1 = torch.maximum(color_sum, 3.0 - color_sum) / 3.0
         change_x = delta_x * color_l1[:, :, None]
         change_y = delta_y * color_l1[:, None, :]
 
@@ -376,7 +395,18 @@ def compute_tile_metrics(
         low_alpha = alpha <= vrs_alpha_limit
         rate_x = torch.where(low_alpha, rate_x, torch.ones_like(rate_x))
         rate_y = torch.where(low_alpha, rate_y, torch.ones_like(rate_y))
-        pixel_rate = rate_index(rate_x, rate_y)
+
+        # M3 per-pixel rates use the anchor-aware criterion so that the
+        # counted samples match the reconstruction semantics.
+        anchors_x = torch.round(means_2d[ids][:, 0]).long()
+        anchors_y = torch.round(means_2d[ids][:, 1]).long()
+        pixel_rx, pixel_ry = anchor_aware_rates(
+            alpha, anchors_x, anchors_y, color_l1, epsilon
+        )
+        pixel_rx, pixel_ry = normalize_rate_pair(pixel_rx, pixel_ry)
+        pixel_rx = torch.where(low_alpha, pixel_rx, torch.ones_like(pixel_rx))
+        pixel_ry = torch.where(low_alpha, pixel_ry, torch.ones_like(pixel_ry))
+        pixel_rate = rate_index(pixel_rx, pixel_ry)
 
         ids_flat = ids[:, None, None].expand_as(support)[support]
         values_x = change_x[support]
@@ -391,12 +421,29 @@ def compute_tile_metrics(
         max_x.scatter_reduce_(0, ids_flat, values_x, reduce="amax", include_self=True)
         max_y.scatter_reduce_(0, ids_flat, values_y, reduce="amax", include_self=True)
 
-        pixel_weights = 1.0 / (rate_x[support].float() * rate_y[support].float())
+        pixel_weights = 1.0 / (pixel_rx[support].float() * pixel_ry[support].float())
         pixel_sample_count.scatter_add_(
             0, ids_flat, pixel_weights.to(dtype=pixel_sample_count.dtype)
         )
         max_alpha.scatter_reduce_(
             0, ids_flat, alpha[support], reduce="amax", include_self=True
+        )
+
+        # M2 zone statistics: per-zone max change and pixel count over the
+        # Mahalanobis zones (center disk / gradient ring / outer falloff).
+        tile_px = tile_x + torch.arange(BLOCK_X, device=ids.device)
+        tile_py = tile_y + torch.arange(BLOCK_Y, device=ids.device)
+        d2 = mahalanobis_d2(ids, means_2d, conic_opacity, tile_px, tile_py)
+        zone = zone_index_from_d2(d2)
+        zone_flat = (ids_flat * ZONE_COUNT + zone[support]).long()
+        zone_max_x.scatter_reduce_(
+            0, zone_flat, values_x, reduce="amax", include_self=True
+        )
+        zone_max_y.scatter_reduce_(
+            0, zone_flat, values_y, reduce="amax", include_self=True
+        )
+        zone_pixels.scatter_add_(
+            0, zone_flat, torch.ones_like(zone_flat, dtype=zone_pixels.dtype)
         )
 
 
@@ -410,26 +457,151 @@ def reconstruct_vrs_alpha(alpha, rate_x, rate_y):
 
 
 def reconstruct_vrs_alpha_primitive(alpha, rate_x, rate_y, phase_x, phase_y):
-    """Primitive-granularity VRS reconstruction.
+    """Primitive-granularity VRS reconstruction (hardware FS-thread model).
 
     The coarse sample grid is anchored at each Gaussian's own projected
-    center (phase), not at a screen-aligned block origin. Coarse samples are
-    block means over the phase-anchored grid, replicated back to full
-    resolution with nearest semantics. alpha: [n, H, W], int rates/phases.
+    center (phase), not at a screen-aligned block origin. Each coarse sample
+    is a single alpha evaluation at the block's anchor pixel (its top-left
+    pixel, clipped to the image), broadcast to every pixel of the block —
+    matching hardware VRS where one fragment-shader invocation shades
+    r_x * r_y pixels. alpha: [n, H, W], int rates/phases.
     """
     if rate_x == 1 and rate_y == 1:
         return alpha
     n, height, width = alpha.shape
-    padded = F.pad(
-        alpha,
-        (phase_x, rate_x - 1 - phase_x, phase_y, rate_y - 1 - phase_y),
+    xs = torch.arange(width, device=alpha.device)
+    block_x = (xs + phase_x) // rate_x
+    anchor_x = (block_x * rate_x - phase_x).clamp(0, width - 1)
+    ys = torch.arange(height, device=alpha.device)
+    block_y = (ys + phase_y) // rate_y
+    anchor_y = (block_y * rate_y - phase_y).clamp(0, height - 1)
+    return alpha[:, anchor_y[:, None], anchor_x[None, :]]
+
+
+def apply_pixel_rate_map(alpha, rate_x_map, rate_y_map, anchor_x, anchor_y,
+                         coarse_coverage="strict"):
+    """Reconstruct alpha from a per-pixel rate map (M3 / M2 interior schemes).
+
+    Every pixel carries its own VRS rate; the coarse grid of each rate is
+    anchored at the Gaussian's projected center (phase = anchor mod rate).
+    For each (rate, phase) group, one evaluation at the block anchor pixel is
+    broadcast to the pixels carrying that rate. alpha: [n, H, W].
+    """
+    alpha_vrs = alpha.clone()
+    phase_x = anchor_x - anchor_x.div(rate_x_map, rounding_mode="floor") * rate_x_map
+    phase_y = anchor_y - anchor_y.div(rate_y_map, rounding_mode="floor") * rate_y_map
+    key = rate_x_map * 1000 + rate_y_map * 100 + phase_x * 10 + phase_y
+    for key_value in torch.unique(key):
+        key_value = int(key_value.item())
+        if key_value == 1100:  # 1x1 everywhere in this group
+            continue
+        rx = key_value // 1000
+        ry = (key_value // 100) % 10
+        phx = (key_value // 10) % 10
+        phy = key_value % 10
+        sel = key == key_value
+        rows = sel.any(dim=(1, 2))
+        reconstructed = reconstruct_vrs_alpha_primitive(alpha[rows], rx, ry, phx, phy)
+        reconstructed = torch.clamp(reconstructed, max=0.99)
+        if coarse_coverage == "strict":
+            reconstructed = torch.where(
+                reconstructed >= ALPHA_THRESHOLD,
+                reconstructed,
+                torch.zeros_like(reconstructed),
+            )
+        alpha_vrs[sel] = reconstructed[sel[rows]]
+    return alpha_vrs
+
+
+def mahalanobis_d2(point_ids, means_2d, conic_opacity, pixel_x, pixel_y):
+    """Squared Mahalanobis distance of each pixel from each Gaussian center."""
+    means = means_2d[point_ids]
+    conic = conic_opacity[point_ids]
+    dx = means[:, 0, None, None] - pixel_x[None, None, :]
+    dy = means[:, 1, None, None] - pixel_y[None, :, None]
+    return (
+        conic[:, 0, None, None] * dx.square()
+        + conic[:, 2, None, None] * dy.square()
+        + 2.0 * conic[:, 1, None, None] * dx * dy
     )
-    pooled = F.avg_pool2d(padded.unsqueeze(1), kernel_size=(rate_y, rate_x))
-    restored = pooled.repeat_interleave(rate_x, dim=-1).repeat_interleave(rate_y, dim=-2)
-    restored = restored[
-        :, :, phase_y : phase_y + height, phase_x : phase_x + width
-    ].squeeze(1)
-    return restored
+
+
+def zone_index_from_d2(d2):
+    """0 = center disk, 1 = gradient ring, 2 = outer falloff/tail."""
+    zone = torch.full_like(d2, 2, dtype=torch.int64)
+    zone[d2 <= ZONE_D2[1]] = 1
+    zone[d2 <= ZONE_D2[0]] = 0
+    return zone
+
+
+def anchor_aware_rates(alpha, anchor_x, anchor_y, weight, epsilon):
+    """Per-pixel VRS rate bounding the actual anchor-replication error.
+
+    The plain per-pixel criterion (local neighbour change D <= eps) does NOT
+    bound the reconstruction error: the tail pixels of a tiny sub-pixel
+    Gaussian have D ~ 0 yet their block anchor can land on the Gaussian core,
+    inheriting alpha ~ 1. This criterion directly evaluates, for each
+    candidate rate r, the anchor pixel of p's phase-anchored block and keeps
+    the coarsest r whose replication error |alpha(p) - alpha(anchor)| stays
+    within epsilon / weight (worst-case contrast weight).
+
+    alpha: [n, H, W] (post support masking); anchor_x/y: [n] int64 rounded
+    projected centers; weight: [n, 1] visible-change weight.
+    """
+    n, height, width = alpha.shape
+    device = alpha.device
+    xs = torch.arange(width, device=device)[None, None, :]
+    ys = torch.arange(height, device=device)[None, :, None]
+    rate_x = torch.ones(alpha.shape, dtype=torch.int64, device=device)
+    rate_y = torch.ones_like(rate_x)
+    err_x = {}
+    err_y = {}
+    for r in (2, 4):
+        phase_x = (anchor_x - (anchor_x.div(r, rounding_mode="floor") * r))[:, None, None]
+        block_x = (xs + phase_x) // r
+        anchor_col = (block_x * r - phase_x).clamp(0, width - 1).expand(n, height, width)
+        err_x[r] = (alpha - torch.gather(alpha, 2, anchor_col)).abs() * weight[:, :, None]
+        phase_y = (anchor_y - (anchor_y.div(r, rounding_mode="floor") * r))[:, None, None]
+        block_y = (ys + phase_y) // r
+        anchor_row = (block_y * r - phase_y).clamp(0, height - 1).expand(n, height, width)
+        err_y[r] = (alpha - torch.gather(alpha, 1, anchor_row)).abs() * weight[:, :, None]
+        rate_x = torch.where(err_x[r] <= epsilon, torch.full_like(rate_x, r), rate_x)
+        rate_y = torch.where(err_y[r] <= epsilon, torch.full_like(rate_y, r), rate_y)
+    # Unsupported pairs (1x4/4x1) fall back to a finer rate, but the finer
+    # rate anchors a DIFFERENT grid whose error can exceed the bound
+    # (non-monotonic) — re-verify at the final rate and drop to 1x1 if broken.
+    rate_x, rate_y = normalize_rate_pair(rate_x, rate_y)
+    for r in (2, 4):
+        bad = (rate_x == r) & (err_x[r] > epsilon)
+        rate_x = torch.where(bad, torch.ones_like(rate_x), rate_x)
+        bad = (rate_y == r) & (err_y[r] > epsilon)
+        rate_y = torch.where(bad, torch.ones_like(rate_y), rate_y)
+
+    # Corner-hole check: reconstruction replicates the 2-D CORNER anchor
+    # (ax, ay), which the directional checks never bound. A diagonally
+    # oriented small Gaussian can pass both directions yet have a wildly
+    # different corner value. Verify the corner for the mixed pairs and
+    # drop ry to 1 where broken (the pair (rx, 1) uses the x anchor only).
+    def anchor_cols(r):
+        phase = (anchor_x - (anchor_x.div(r, rounding_mode="floor") * r))[:, None, None]
+        block = (xs + phase) // r
+        return (block * r - phase).clamp(0, width - 1).expand(n, height, width)
+
+    def anchor_rows(r):
+        phase = (anchor_y - (anchor_y.div(r, rounding_mode="floor") * r))[:, None, None]
+        block = (ys + phase) // r
+        return (block * r - phase).clamp(0, height - 1).expand(n, height, width)
+
+    for rx in (2, 4):
+        cols = anchor_cols(rx)
+        sampled_x = torch.gather(alpha, 2, cols)
+        for ry in (2, 4):
+            rows = anchor_rows(ry)
+            corner = torch.gather(sampled_x, 1, rows)
+            err_corner = (alpha - corner).abs() * weight[:, :, None]
+            bad = (rate_x == rx) & (rate_y == ry) & (err_corner > epsilon)
+            rate_y = torch.where(bad, torch.ones_like(rate_y), rate_y)
+    return rate_x, rate_y
 
 
 def quantize_sample_interval(interval):
@@ -454,7 +626,12 @@ def formula_uniform_rates(conic_opacity, colors, epsilon, formula_mode="full"):
     if formula_mode == "axes":
         base = torch.ones_like(opacity) * math.exp(-0.5)
     else:
-        color_weight = colors.norm(dim=1)
+        # Worst-case contrast vs any background: black Gaussians still gate
+        # transmittance, so weight by max(||c||2, ||1 - c||2).
+        ones = torch.ones_like(colors)
+        color_weight = torch.maximum(
+            colors.norm(dim=1), (ones - colors.clamp(0.0, 1.0)).norm(dim=1)
+        )
         base = color_weight * opacity * math.exp(-0.5)
 
     max_x = base / sigma_x
@@ -476,7 +653,8 @@ def exclusive_cumprod(values, dim=0):
 def composite_tile(
     point_ids, tile_x, tile_y, width, height, means_2d, conic_opacity, colors,
     background, rates_x=None, rates_y=None, scheme="golden", epsilon=None,
-    vrs_alpha_limit=1.0,
+    vrs_alpha_limit=1.0, coarse_coverage="strict",
+    m2_zone_rate_x=None, m2_zone_rate_y=None,
 ):
     pixel_x = tile_x + torch.arange(BLOCK_X, device=point_ids.device)
     pixel_y = tile_y + torch.arange(BLOCK_Y, device=point_ids.device)
@@ -495,23 +673,43 @@ def composite_tile(
         ids = point_ids[start : start + POINT_CHUNK].long()
         alpha = alpha_for_points(ids, means_2d, conic_opacity, pixel_x, pixel_y)
         support = (alpha >= ALPHA_THRESHOLD) & valid_pixel[None, :, :]
+        alpha_raw = alpha
         alpha = torch.where(support, alpha, torch.zeros_like(alpha))
 
         if scheme == "uniform" and rates_x is not None and rates_y is not None:
+            # Primitive-granularity VRS: the coarse grid of each Gaussian is
+            # anchored at its own projected center, so Gaussians sharing a
+            # rate but centered at different phases are sampled independently.
             alpha_vrs = alpha.clone()
-            unique_rates = torch.unique(
-                torch.stack((rates_x[ids], rates_y[ids]), dim=1), dim=0
+            means = means_2d[ids]
+            anchor_x = torch.round(means[:, 0]).long()
+            anchor_y = torch.round(means[:, 1]).long()
+            rate_x_g = rates_x[ids]
+            rate_y_g = rates_y[ids]
+            phase_x = anchor_x - (anchor_x.div(rate_x_g, rounding_mode="floor") * rate_x_g)
+            phase_y = anchor_y - (anchor_y.div(rate_y_g, rounding_mode="floor") * rate_y_g)
+            group_keys = torch.stack(
+                (rate_x_g, rate_y_g, phase_x, phase_y), dim=1
             )
-            for rate_row in unique_rates:
-                rx, ry = int(rate_row[0].item()), int(rate_row[1].item())
-                mask = (rates_x[ids] == rx) & (rates_y[ids] == ry)
-                reconstructed = reconstruct_vrs_alpha(alpha[mask], rx, ry)
-                reconstructed = torch.clamp(reconstructed, max=0.99)
-                reconstructed = torch.where(
-                    reconstructed >= ALPHA_THRESHOLD,
-                    reconstructed,
-                    torch.zeros_like(reconstructed),
+            for group_row in torch.unique(group_keys, dim=0):
+                rx, ry, ox, oy = (int(v) for v in group_row.tolist())
+                if rx == 1 and ry == 1:
+                    continue
+                mask = (
+                    (rate_x_g == rx) & (rate_y_g == ry)
+                    & (phase_x == ox) & (phase_y == oy)
                 )
+                source = alpha_raw if coarse_coverage == "soft" else alpha
+                reconstructed = reconstruct_vrs_alpha_primitive(
+                    source[mask], rx, ry, ox, oy
+                )
+                reconstructed = torch.clamp(reconstructed, max=0.99)
+                if coarse_coverage == "strict":
+                    reconstructed = torch.where(
+                        reconstructed >= ALPHA_THRESHOLD,
+                        reconstructed,
+                        torch.zeros_like(reconstructed),
+                    )
                 alpha_vrs[mask] = reconstructed
             alpha = alpha_vrs
 
@@ -519,84 +717,51 @@ def composite_tile(
             if epsilon is None:
                 raise ValueError("interior VRS requires epsilon")
 
-            offsets_x = torch.arange(-1, BLOCK_X + 1, device=point_ids.device)
-            offsets_y = torch.arange(-1, BLOCK_Y + 1, device=point_ids.device)
-            ext_x = tile_x + offsets_x
-            ext_y = tile_y + offsets_y
-            alpha_ext = alpha_for_points(
-                ids, means_2d, conic_opacity, ext_x, ext_y
+            # M3: per-pixel rates from the ANCHOR-AWARE criterion — the
+            # coarsest rate whose phase-anchored block anchor value differs
+            # from the pixel's own alpha by at most epsilon (weighted).
+            # (The previous neighbour-change criterion let tail pixels of
+            # sub-pixel Gaussians inherit core alpha values.)
+            color_sum_i = colors[ids].clamp(0.0, 1.0).sum(dim=1, keepdim=True)
+            color_l1 = torch.maximum(color_sum_i, 3.0 - color_sum_i) / 3.0
+            means = means_2d[ids]
+            anchor_x = torch.round(means[:, 0]).long()
+            anchor_y = torch.round(means[:, 1]).long()
+            rate_x, rate_y = anchor_aware_rates(
+                alpha, anchor_x, anchor_y, color_l1, epsilon
             )
-
-            delta_right = (
-                alpha_ext[:, 1 : BLOCK_X + 1, 2 : BLOCK_Y + 2] - alpha
-            ).abs()
-            delta_left = (
-                alpha - alpha_ext[:, 1 : BLOCK_X + 1, 0 : BLOCK_Y]
-            ).abs()
-            right_valid = (ext_x[2 : BLOCK_X + 2] < width)[None, :, None]
-            left_valid = (ext_x[0 : BLOCK_X] >= 0)[None, :, None]
-            delta_x = torch.where(
-                right_valid.expand_as(delta_right),
-                delta_right,
-                torch.zeros_like(delta_right),
-            )
-            delta_x = torch.maximum(
-                delta_x,
-                torch.where(
-                    left_valid.expand_as(delta_left),
-                    delta_left,
-                    torch.zeros_like(delta_left),
-                ),
-            )
-
-            delta_down = (
-                alpha_ext[:, 2 : BLOCK_X + 2, 1 : BLOCK_Y + 1] - alpha
-            ).abs()
-            delta_up = (
-                alpha - alpha_ext[:, 0 : BLOCK_X, 1 : BLOCK_Y + 1]
-            ).abs()
-            down_valid = (ext_y[2 : BLOCK_Y + 2] < height)[None, None, :]
-            up_valid = (ext_y[0 : BLOCK_Y] >= 0)[None, None, :]
-            delta_y = torch.where(
-                down_valid.expand_as(delta_down),
-                delta_down,
-                torch.zeros_like(delta_down),
-            )
-            delta_y = torch.maximum(
-                delta_y,
-                torch.where(
-                    up_valid.expand_as(delta_up),
-                    delta_up,
-                    torch.zeros_like(delta_up),
-                ),
-            )
-
-            color_l1 = colors[ids].abs().sum(dim=1, keepdim=True) / 3.0
-            change_x = delta_x * color_l1[:, :, None]
-            change_y = delta_y * color_l1[:, None, :]
-            rate_x = change_rate(change_x, epsilon)
-            rate_y = change_rate(change_y, epsilon)
             rate_x, rate_y = normalize_rate_pair(rate_x, rate_y)
             low_alpha = alpha <= vrs_alpha_limit
             rate_x = torch.where(low_alpha, rate_x, torch.ones_like(rate_x))
             rate_y = torch.where(low_alpha, rate_y, torch.ones_like(rate_y))
 
-            alpha_vrs = alpha.clone()
-            unique_rates = torch.unique(
-                torch.stack((rate_x[support], rate_y[support]), dim=1), dim=0
+            alpha = apply_pixel_rate_map(
+                alpha, rate_x, rate_y, anchor_x[:, None, None], anchor_y[:, None, None],
+                coarse_coverage=coarse_coverage,
             )
-            for rate_row in unique_rates:
-                rx, ry = int(rate_row[0].item()), int(rate_row[1].item())
-                pixel_mask = (rate_x == rx) & (rate_y == ry)
-                reconstructed = reconstruct_vrs_alpha(alpha, rx, ry)
-                reconstructed = torch.clamp(reconstructed, max=0.99)
-                reconstructed = torch.where(
-                    reconstructed >= ALPHA_THRESHOLD,
-                    reconstructed,
-                    torch.zeros_like(reconstructed),
-                )
-                alpha_vrs[pixel_mask] = reconstructed[pixel_mask]
-            alpha = alpha_vrs
+
+        elif scheme == "m2":
+            # M2: at most ZONE_COUNT rates per Gaussian, chosen from the
+            # max change inside each Mahalanobis zone (center disk /
+            # gradient ring / outer falloff).
+            if m2_zone_rate_x is None or m2_zone_rate_y is None:
+                raise ValueError("m2 scheme requires zone rates")
+            d2 = mahalanobis_d2(
+                ids, means_2d, conic_opacity, pixel_x, pixel_y
+            )
+            zone = zone_index_from_d2(d2)
+            rate_x = torch.gather(m2_zone_rate_x[ids], 1, zone.reshape(zone.shape[0], -1)).reshape(zone.shape)
+            rate_y = torch.gather(m2_zone_rate_y[ids], 1, zone.reshape(zone.shape[0], -1)).reshape(zone.shape)
+            low_alpha = alpha <= vrs_alpha_limit
+            rate_x = torch.where(low_alpha, rate_x, torch.ones_like(rate_x))
+            rate_y = torch.where(low_alpha, rate_y, torch.ones_like(rate_y))
+            means = means_2d[ids]
+            anchor_x = torch.round(means[:, 0]).long()
+            anchor_y = torch.round(means[:, 1]).long()
+            alpha = apply_pixel_rate_map(
+                alpha, rate_x, rate_y, anchor_x[:, None, None], anchor_y[:, None, None],
+                coarse_coverage=coarse_coverage,
+            )
 
         alpha_flat = alpha.reshape(alpha.shape[0], -1)
         alpha_flat = torch.where(
@@ -689,7 +854,8 @@ def _scheme_rows(
                 }
             )
         else:
-            row.update({"R_x": 0, "R_y": 0, "rate_name": "per-pixel"})
+            label = "zones" if scheme == "m2" else "per-pixel"
+            row.update({"R_x": 0, "R_y": 0, "rate_name": label})
         rows.append(row)
     return rows
 
@@ -698,6 +864,7 @@ def run_view(
     rasterized, colors, width, height, background, epsilon, alpha_threshold,
     device, schemes=("uniform", "interior"), vrs_alpha_limit=1.0,
     min_psnr=40.0, rate_formula="gradient", formula_mode="full",
+    coarse_coverage="strict",
 ):
     point_count = colors.shape[0]
     full_count = torch.zeros(point_count, dtype=torch.int64, device=device)
@@ -705,8 +872,12 @@ def run_view(
     max_x = torch.zeros(point_count, dtype=torch.float32, device=device)
     max_y = torch.zeros(point_count, dtype=torch.float32, device=device)
     pixel_sample_count = torch.zeros(point_count, dtype=torch.float64, device=device)
-    block_sample_count = torch.zeros(point_count, dtype=torch.int64, device=device)
+    primitive_sample_count = torch.zeros(point_count, dtype=torch.float64, device=device)
+    zone_sample_count = torch.zeros(point_count, dtype=torch.float64, device=device)
     max_alpha = torch.zeros(point_count, dtype=torch.float32, device=device)
+    zone_max_x = torch.zeros(point_count * ZONE_COUNT, dtype=torch.float32, device=device)
+    zone_max_y = torch.zeros(point_count * ZONE_COUNT, dtype=torch.float32, device=device)
+    zone_pixels = torch.zeros(point_count * ZONE_COUNT, dtype=torch.int64, device=device)
 
     grid_width = (width + BLOCK_X - 1) // BLOCK_X
     grid_height = (height + BLOCK_Y - 1) // BLOCK_Y
@@ -722,7 +893,7 @@ def run_view(
             ids, tile_x, tile_y, width, height, rasterized.means_2d,
             rasterized.conic_opacity, colors, epsilon, alpha_threshold,
             full_count, rate_histogram, max_x, max_y, pixel_sample_count, max_alpha,
-            vrs_alpha_limit,
+            zone_max_x, zone_max_y, zone_pixels, vrs_alpha_limit,
         )
 
     if rate_formula == "formula":
@@ -739,30 +910,30 @@ def run_view(
     uniform_rate_x[high_alpha] = 1
     uniform_rate_y[high_alpha] = 1
 
-    for tile_id, tile_range in enumerate(rasterized.ranges):
-        start, stop = int(tile_range[0].item()), int(tile_range[1].item())
-        if start == stop:
-            continue
-        tile_x = (tile_id % grid_width) * BLOCK_X
-        tile_y = (tile_id // grid_width) * BLOCK_Y
-        ids = rasterized.point_ids[start:stop]
-        pixel_x = tile_x + torch.arange(BLOCK_X, device=device)
-        pixel_y = tile_y + torch.arange(BLOCK_Y, device=device)
-        valid_pixel = (pixel_x < width)[None, :] & (pixel_y < height)[:, None]
-        for point_start in range(0, ids.numel(), POINT_CHUNK):
-            chunk_ids = ids[point_start : point_start + POINT_CHUNK].long()
-            alpha = alpha_for_points(
-                chunk_ids, rasterized.means_2d, rasterized.conic_opacity, pixel_x, pixel_y
-            )
-            support = (alpha >= alpha_threshold) & valid_pixel[None, :, :]
-            count_vrs_blocks(
-                chunk_ids,
-                uniform_rate_x[chunk_ids],
-                uniform_rate_y[chunk_ids],
-                alpha,
-                support,
-                block_sample_count,
-            )
+    # Primitive-granularity sample count: no screen-aligned VRS block
+    # truncation; each Gaussian contributes |P_g| / (r_x * r_y) samples with
+    # its coarse grid anchored at its own projected center.
+    primitive_weights = 1.0 / (
+        uniform_rate_x.to(dtype=torch.float64) * uniform_rate_y.to(dtype=torch.float64)
+    )
+    primitive_sample_count = full_count.to(dtype=torch.float64) * primitive_weights
+
+    # M2 zone rates: per-zone rate from the max change inside each
+    # Mahalanobis zone; high-alpha Gaussians fall back to 1x1 everywhere.
+    zone_max_x = zone_max_x.view(point_count, ZONE_COUNT)
+    zone_max_y = zone_max_y.view(point_count, ZONE_COUNT)
+    zone_pixels = zone_pixels.view(point_count, ZONE_COUNT)
+    m2_zone_rate_x = change_rate(zone_max_x, epsilon)
+    m2_zone_rate_y = change_rate(zone_max_y, epsilon)
+    m2_zone_rate_x, m2_zone_rate_y = normalize_rate_pair(m2_zone_rate_x, m2_zone_rate_y)
+    m2_zone_rate_x[full_count == 0] = 1
+    m2_zone_rate_y[full_count == 0] = 1
+    m2_zone_rate_x[high_alpha] = 1
+    m2_zone_rate_y[high_alpha] = 1
+    zone_weights = 1.0 / (
+        m2_zone_rate_x.to(dtype=torch.float64) * m2_zone_rate_y.to(dtype=torch.float64)
+    )
+    zone_sample_count = (zone_pixels.to(dtype=torch.float64) * zone_weights).sum(dim=1)
 
     golden_python = torch.zeros_like(rasterized.golden)
     vrs_images = {}
@@ -797,7 +968,8 @@ def run_view(
                 ids, tile_x, tile_y, width, height, rasterized.means_2d,
                 rasterized.conic_opacity, colors, background,
                 uniform_rate_x, uniform_rate_y, scheme=scheme, epsilon=epsilon,
-                vrs_alpha_limit=vrs_alpha_limit,
+                vrs_alpha_limit=vrs_alpha_limit, coarse_coverage=coarse_coverage,
+                m2_zone_rate_x=m2_zone_rate_x, m2_zone_rate_y=m2_zone_rate_y,
             )
             if scheme not in vrs_images:
                 vrs_images[scheme] = torch.zeros_like(rasterized.golden)
@@ -810,7 +982,9 @@ def run_view(
 
     for scheme in schemes:
         if scheme == "uniform":
-            sample_count = block_sample_count
+            sample_count = primitive_sample_count
+        elif scheme == "m2":
+            sample_count = zone_sample_count
         elif scheme == "interior":
             sample_count = pixel_sample_count
         else:
@@ -897,6 +1071,8 @@ def synthetic_single_gaussian(device, epsilon, size=128, schemes=("uniform", "in
 def schemes_from_argument(value):
     if value == "both":
         return ("uniform", "interior")
+    if value == "all":
+        return ("uniform", "interior", "m2")
     return (value,)
 
 def write_csv(path: Path, rows):
@@ -1002,6 +1178,7 @@ def main():
                     min_psnr=args.min_psnr,
                     rate_formula=args.rate_formula,
                     formula_mode=args.formula_mode,
+                    coarse_coverage=args.coarse_coverage,
                 )
                 common = {
                     key: value for key, value in result.items()
@@ -1052,6 +1229,8 @@ def main():
         "min_psnr": args.min_psnr,
         "rate_formula": args.rate_formula,
         "formula_mode": args.formula_mode,
+        "vrs_granularity": "primitive",
+        "coarse_coverage": args.coarse_coverage,
         "device": torch.cuda.get_device_name(),
         "pytorch": torch.__version__,
         "views": view_rows,

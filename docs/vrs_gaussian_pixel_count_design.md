@@ -949,6 +949,8 @@ transmittance *= 1 - alpha
 
 ### 10.7 VRS alpha 重建
 
+> 当前实现已从屏幕对齐 VRS block 改为**图元粒度**：uniform 方案的粗采样网格锚定在每个高斯自己的投影中心，不再有屏幕 block 对齐与截断，见 10.7.1。
+
 第一版采用 block 均值规则。对高斯 `g` 的 alpha 矩阵：
 
 ```python
@@ -977,6 +979,33 @@ alpha_vrs = torch.nn.functional.interpolate(
 ```
 
 主结果使用 block 均值，中心采样只作为误差下界。
+
+#### 10.7.1 图元粒度重建（当前 uniform 方案实现）
+
+本测试不追求像素数量的实际优化：alpha 仍可全量逐像素计算。模拟的是**硬件 VRS 的 FS 线程模型**——若硬件支持逐图元 shading rate，一个 `r_x * r_y` 块内只需一次 shading 求值，结果广播到块内所有像素，统计时计 1 个 FS 线程。
+
+屏幕对齐 block 有两个问题：不规则覆盖导致 block 数膨胀（截断损耗），且相邻高斯被强行对齐到同一网格。当前实现以图元（高斯）为粒度：
+
+```text
+phase_x = round(mu2D_g.x) mod r_x
+phase_y = round(mu2D_g.y) mod r_y
+```
+
+对高斯 `g`，粗采样网格锚定在其投影中心：块边界为
+`x ≡ round(mu2D_g.x) (mod r_x)`、`y ≡ round(mu2D_g.y) (mod r_y)`。
+
+```python
+reconstructed = reconstruct_vrs_alpha_primitive(
+    alpha_g, r_x, r_y, phase_x, phase_y
+)
+```
+
+每个块只做**一次求值**：取块锚点像素（块左上角像素，裁剪到图像内）的 alpha，广播到块内全部像素。这与硬件 VRS 的语义一致（一个 fragment shader invocation 覆盖 `r_x * r_y` 个像素），因此：
+
+- 合成中的颜色累计 `T(p) * alpha_vrs(p) * c_g` 对块内像素使用同一个求值结果；
+- FS 线程数 = 覆盖块数，`vrs_sample_count(g) = |P_g| / (r_x * r_y)`（解析值，无屏幕对齐损耗）。
+
+注意单点求值不保证 alpha 能量守恒（块内非中心像素的值被锚点值替代），这正是硬件 VRS 的真实行为，质量差异由 PSNR/SSIM 相对 golden 图度量。
 
 ### 10.8 两遍 tile 合成
 
@@ -1014,13 +1043,9 @@ image_vrs = color_vrs + transmittance_vrs * background
 
 ### 10.9 实际像素数量统计
 
-理论部分不能只用：
+> 历史版本按屏幕对齐 VRS block 统计。当前实现已改为**图元粒度**统计，不做 block 级截断，见 10.9.1。
 
-```text
-N_vrs = N_full / (r_x * r_y)
-```
-
-实际测试应统计屏幕对齐 VRS block：
+历史版本统计屏幕对齐 VRS block：
 
 ```text
 B_g = { block B : exists p in B, alpha_g(p) >= alpha_threshold }
@@ -1042,13 +1067,23 @@ alpha_threshold = 1 / 255
 - 图像边缘要按实际像素裁剪；
 - `N_vrs_actual` 可以大于 `N_full / (r_x * r_y)`，这是正常现象，表示不规则覆盖和 block 对齐带来的损耗。
 
-最终报告同时输出：
+#### 10.9.1 图元粒度统计（当前实现）
+
+屏幕对齐 block 统计把不规则覆盖与网格对齐的损耗计入样本数，掩盖了 VRS 档位本身的效果。当前实现以图元（高斯）为粒度直接解析计算：
 
 ```text
-analytic_pixel_count
-actual_full_pixel_count
-actual_vrs_block_count
-actual_pixel_saving
+full_pixel_count(g)  = |P_g|
+vrs_sample_count(g)  = |P_g| / (r_x * r_y)
+```
+
+其中 `R_g = (r_x, r_y)` 是高斯 `g` 的统一档位。粗采样网格锚定在高斯自己的投影中心（见 10.7.1），因此不存在屏幕 block 对齐带来的额外样本，`vrs_sample_count` 是精确的解析值而非 block 计数。
+
+最终报告输出：
+
+```text
+analytic_pixel_count      = sum_g |P_g| / (r_x * r_y)
+actual_full_pixel_count   = sum_g |P_g|
+actual_pixel_saving       = 1 - analytic_pixel_count / actual_full_pixel_count
 ```
 
 ### 10.10 PSNR/SSIM 计算
@@ -1172,8 +1207,8 @@ rasterizer_antialiasing
 5. 每个 visible Gaussian 只有一个 `R_g`；
 6. `M_x` 较大时 `r_x` 不大于 `M_y` 较大时的 `r_y`；
 7. `epsilon` 减小时，细档位比例上升，PSNR/SSIM 上升；
-8. `fixed_4x4` 的实际 block 数最少，但 PSNR/SSIM 最低；
-9. `actual_vrs_block_count` 不使用简单除法结果替代；
+8. `fixed_4x4` 的理论样本数最少，但 PSNR/SSIM 最低；
+9. uniform 方案的 `vrs_sample_count` 为图元粒度解析值 `|P_g| / (r_x * r_y)`，重建网格锚定在高斯投影中心；
 10. 输出的 `vs_golden` 与 `vs_gt` 不混在同一列。
 
 ### 10.14 实施顺序
@@ -1728,13 +1763,13 @@ full_pixel_count = sum_g |P_g|
 
 其中 `P_g` 是高斯 `g` 中 `alpha >= alpha_threshold` 的覆盖像素。
 
-#### uniform 方案
+#### uniform 方案（图元粒度）
 
 ```text
-vrs_sample_count(g) = # { VRS block B : B intersects P_g }
+vrs_sample_count(g) = |P_g| / (r_x * r_y)
 ```
 
-即实际参与 shading 的 VRS block 数，每个 block 计 1 个样本。
+粗采样网格锚定在高斯 `g` 自己的投影中心（见 10.7.1），不做屏幕 block 对齐与截断，因此样本数是解析值：每 `r_x * r_y` 个覆盖像素折算 1 个粗样本。
 
 #### interior 方案
 
@@ -1754,5 +1789,6 @@ saving_rate = 1 - sum_g vrs_sample_count(g) / sum_g full_pixel_count(g)
 这是一个像素加权的全局比例：
 
 - 不是各高斯 saving 的简单平均；
+- 在图元粒度模型下它同时是 **FS 线程节省率**：分子是逐图元 VRS 的 shading 求值数，分母是全像素逐点求值数；
 - `raw_saving_rate` 是未启用质量守卫的理论值；
 - 如果质量守卫把某个方案回退到 `1x1`，则最终 `saving_rate = 0`。

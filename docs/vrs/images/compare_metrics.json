@@ -1,0 +1,22 @@
+{
+ "garden92_m2_eps0.05": {
+  "psnr": 41.077484985675426,
+  "ssim": 0.9939059019088745
+ },
+ "garden92_interior_eps0.01": {
+  "psnr": 42.16541862024429,
+  "ssim": 0.9950885772705078
+ },
+ "garden92_uniform_eps0.1": {
+  "psnr": 36.79919,
+  "ssim": 0.98182
+ },
+ "garden92_uniform_eps0.05": {
+  "psnr": 41.54754,
+  "ssim": 0.99458
+ },
+ "garden92_uniform_eps0.02": {
+  "psnr": 49.1226,
+  "ssim": 0.99914
+ }
+}
